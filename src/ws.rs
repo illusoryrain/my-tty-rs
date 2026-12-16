@@ -146,24 +146,72 @@ async fn serve_ws(
     let writer_shutdown = shutdown_tx.clone();
     let writer: JoinHandle<()> = tokio::spawn(async move {
         let mut sink = sink;
-        while let Some(msg) = out_rx.recv().await {
-            let (ws_msg, is_close) = match msg {
-                OutMsg::Text(t) => (Message::Text(t.into()), false),
-                OutMsg::Binary(b) => (Message::Binary(b.into()), false),
-                OutMsg::Close(Some((code, reason))) => (
-                    Message::Close(Some(CloseFrame { code, reason: reason.into() })),
-                    true,
-                ),
-                OutMsg::Close(None) => (Message::Close(None), true),
+        let mut pending: Option<OutMsg> = None;
+        const MAX_WRITE_BATCH: usize = 256 * 1024;
+        loop {
+            let msg = match pending.take() {
+                Some(m) => m,
+                None => match out_rx.recv().await {
+                    Some(m) => m,
+                    None => break,
+                },
             };
-            if sink.send(ws_msg).await.is_err() {
-                let _ = writer_shutdown.send(true);
-                return;
-            }
-            if is_close {
-                let _ = sink.close().await;
-                let _ = writer_shutdown.send(true);
-                return;
+            match msg {
+                OutMsg::Binary(first) => {
+                    let mut batch: Option<Vec<u8>> = None;
+                    loop {
+                        match out_rx.try_recv() {
+                            Ok(OutMsg::Binary(next)) => {
+                                let cur_len = batch.as_ref().map(|b| b.len()).unwrap_or(first.len());
+                                if cur_len + next.len() > MAX_WRITE_BATCH {
+                                    pending = Some(OutMsg::Binary(next));
+                                    break;
+                                }
+                                let buf = batch.get_or_insert_with(|| {
+                                    let mut v = Vec::with_capacity(cur_len + next.len());
+                                    v.extend_from_slice(&first);
+                                    v
+                                });
+                                buf.extend_from_slice(&next);
+                                if buf.len() >= MAX_WRITE_BATCH {
+                                    break;
+                                }
+                            }
+                            Ok(other) => {
+                                pending = Some(other);
+                                break;
+                            }
+                            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
+                        }
+                    }
+                    let payload = match batch {
+                        Some(v) => bytes::Bytes::from(v),
+                        None => first,
+                    };
+                    if sink.send(Message::Binary(payload)).await.is_err() {
+                        let _ = writer_shutdown.send(true);
+                        return;
+                    }
+                }
+                OutMsg::Text(t) => {
+                    if sink.send(Message::Text(t.into())).await.is_err() {
+                        let _ = writer_shutdown.send(true);
+                        return;
+                    }
+                }
+                OutMsg::Close(code_reason) => {
+                    let ws_msg = match code_reason {
+                        Some((code, reason)) => {
+                            Message::Close(Some(CloseFrame { code, reason: reason.into() }))
+                        }
+                        None => Message::Close(None),
+                    };
+                    let _ = sink.send(ws_msg).await;
+                    let _ = sink.close().await;
+                    let _ = writer_shutdown.send(true);
+                    return;
+                }
             }
         }
         let _ = sink.close().await;

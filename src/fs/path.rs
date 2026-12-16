@@ -147,3 +147,28 @@ pub fn shell_quote(text: &str) -> String {
     out
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_rejects_unsafe_paths() {
+        assert_eq!(normalize(b"a//b/./").unwrap(), "a/b");
+        assert_eq!(normalize(b".").unwrap(), "");
+        assert_eq!(normalize(b"").unwrap(), "");
+        assert!(normalize(b"../etc").is_err());
+        assert!(normalize(b"a/../../b").is_err());
+        assert!(normalize(b"/etc/passwd").is_err());
+        assert!(normalize(b"bad\xffname").is_err());
+        assert!(normalize(&vec![b'a'; 300]).is_err());
+    }
+
+    #[test]
+    fn disposition_escapes_and_utf8() {
+        let plain = content_disposition("a.txt");
+        assert!(plain.contains("filename=\"a.txt\""));
+        let cjk = content_disposition("中文.txt");
+        assert!(cjk.contains("filename*=UTF-8''%E4%B8%AD%E6%96%87.txt"));
+    }
+}

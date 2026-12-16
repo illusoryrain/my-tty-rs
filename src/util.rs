@@ -125,3 +125,37 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
     rand::rngs::OsRng.fill_bytes(&mut out);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_version_is_stable_and_sensitive() {
+        let a = content_version(b"hello\n");
+        let b = content_version(b"hello!\n");
+        assert_eq!(a.len(), 16);
+        assert_eq!(a, content_version(b"hello\n"));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn query_decoding_and_errors() {
+        assert_eq!(query_param_raw("/x?q=a+b", "q").unwrap().unwrap(), b"a b");
+        assert_eq!(query_param_raw("/x?q=a%2Bb", "q").unwrap().unwrap(), b"a+b");
+        assert_eq!(query_param_raw("/x?q=%E4%B8%AD", "q").unwrap().unwrap(), "中".as_bytes());
+        assert!(query_param_raw("/x?q=%zz", "q").is_err());
+        assert!(query_param_raw("/x?q=%2", "q").is_err());
+        assert_eq!(query_param_raw("/x?a=1", "q").unwrap(), None);
+    }
+
+    #[test]
+    fn path_and_hex_helpers() {
+        assert_eq!(path_only("/app.js?v=1"), "/app.js");
+        assert_eq!(path_only("/a#x"), "/a");
+        assert_eq!(hex_lower(&[0, 15, 255]), "000fff");
+        let raw = parse_hex_16("0123456789abcdef0123456789abcdef").unwrap();
+        assert_eq!(hex_lower(&raw), "0123456789abcdef0123456789abcdef");
+        assert!(parse_hex_16("zz").is_none());
+    }
+}

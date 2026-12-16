@@ -154,14 +154,14 @@ pub async fn handle(req: Request<Body>) -> Resp {
 
     let result: Result<Resp, FsError> = match path.as_str() {
         "/api/fs/list" => {
-            if method != Method::GET && method != Method::HEAD {
+            if method != Method::GET {
                 Err(FsError::MethodNotAllowed)
             } else {
                 list(&target, gz, &headers).await
             }
         }
         "/api/fs/read" => {
-            if method != Method::GET && method != Method::HEAD {
+            if method != Method::GET {
                 Err(FsError::MethodNotAllowed)
             } else {
                 read_file(&target, gz).await
@@ -203,14 +203,14 @@ pub async fn handle(req: Request<Body>) -> Resp {
             }
         }
         "/api/fs/download" => {
-            if method != Method::GET && method != Method::HEAD {
+            if method != Method::GET {
                 Err(FsError::MethodNotAllowed)
             } else {
                 download_file(&target, &headers, gz).await
             }
         }
         "/api/fs/archive" => {
-            if method != Method::GET && method != Method::HEAD {
+            if method != Method::GET {
                 Err(FsError::MethodNotAllowed)
             } else {
                 archive::archive(&target, &headers).await

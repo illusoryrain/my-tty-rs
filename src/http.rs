@@ -118,6 +118,23 @@ pub fn close_error(status: StatusCode, code: &str) -> Resp {
     fail_json(status, code, true)
 }
 
+fn close_unread_body_error(resp: &mut Resp, method: &Method, path: &str, has_body: bool) {
+    if !has_body
+        || *method != Method::PUT
+        || !(resp.status().is_client_error() || resp.status().is_server_error())
+    {
+        return;
+    }
+    let body_endpoint = matches!(
+        path,
+        "/api/fs/write" | "/api/fs/upload" | "/api/ssh/fs/write" | "/api/ssh/fs/upload"
+    );
+    if body_endpoint {
+        resp.headers_mut()
+            .insert(axum::http::header::CONNECTION, HeaderValue::from_static("close"));
+    }
+}
+
 pub fn content_length(headers: &HeaderMap) -> Option<u64> {
     let val = headers.get(axum::http::header::CONTENT_LENGTH)?;
     let s = val.to_str().ok()?.trim();
@@ -392,14 +409,17 @@ pub async fn fallback(State(state): State<AppState>, req: Request<Body>) -> Resp
             return json_response(StatusCode::OK, &json!({"ticket": ticket}), false);
         }
         if path.starts_with("/api/ssh/fs/") {
-            return crate::ssh::routes::handle_fs(state, auth_session, req).await;
+            let mut resp = crate::ssh::routes::handle_fs(state, auth_session, req).await;
+            close_unread_body_error(&mut resp, &method, &path, has_body);
+            return resp;
         }
         if path == "/api/ssh/hosts" || path == "/api/ssh/test" {
             return crate::ssh::routes::handle_host_settings(state, req).await;
         }
         if path.starts_with("/api/fs/") {
-            let _ = target;
-            return crate::fs::handle(req).await;
+            let mut resp = crate::fs::handle(req).await;
+            close_unread_body_error(&mut resp, &method, &path, has_body);
+            return resp;
         }
         return fail_json(StatusCode::NOT_FOUND, "not_found", false);
     }
@@ -478,10 +498,10 @@ fn serve_static(state: &AppState, headers: &HeaderMap, method: &Method, target: 
         add_security_headers(&mut resp);
         return resp;
     }
-    let data: &[u8] = if use_gzip {
-        asset.gzip.as_deref().unwrap_or(&asset.body)
+    let data: bytes::Bytes = if use_gzip {
+        asset.gzip.clone().unwrap_or_else(|| asset.body.clone())
     } else {
-        &asset.body
+        asset.body.clone()
     };
     let mut builder = Response::builder()
         .status(StatusCode::OK)
@@ -496,7 +516,7 @@ fn serve_static(state: &AppState, headers: &HeaderMap, method: &Method, target: 
     let body = if *method == Method::HEAD {
         Body::empty()
     } else {
-        Body::from(data.to_vec())
+        Body::from(data)
     };
     let mut resp = builder.body(body).unwrap();
     add_security_headers(&mut resp);

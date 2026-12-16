@@ -9,8 +9,8 @@ const JS: &str = "text/javascript; charset=utf-8";
 pub struct Asset {
     pub path: String,
     pub mime: &'static str,
-    pub body: Vec<u8>,
-    pub gzip: Option<Vec<u8>>,
+    pub body: bytes::Bytes,
+    pub gzip: Option<bytes::Bytes>,
     pub version: Option<String>,
     pub cache_control: &'static str,
 }
@@ -93,7 +93,7 @@ impl Assets {
             assets.insert(path.clone(), Asset {
                 path,
                 mime,
-                body,
+                body: bytes::Bytes::from(body),
                 gzip: None,
                 version: None,
                 cache_control: "no-cache",
@@ -149,7 +149,7 @@ impl Assets {
                     body = body.replace(&needle, &replacement);
                 }
             }
-            a.body = body.into_bytes();
+            a.body = bytes::Bytes::from(body.into_bytes());
         }
 
         // Rewrite references inside CSS to versioned assets, then compute CSS versions.
@@ -167,7 +167,7 @@ impl Assets {
                 }
             }
             let a = assets.get_mut(p).unwrap();
-            a.body = body.into_bytes();
+            a.body = bytes::Bytes::from(body.into_bytes());
             a.version = Some(crate::util::content_version(&a.body));
         }
 
@@ -182,7 +182,7 @@ impl Assets {
                     body = body.replace(&needle, &format!("\"{other}?v={v}\""));
                 }
             }
-            assets.get_mut(p).unwrap().body = body.into_bytes();
+            assets.get_mut(p).unwrap().body = bytes::Bytes::from(body.into_bytes());
         }
 
         // Precompress large assets.
@@ -192,7 +192,7 @@ impl Assets {
             }
             if let Ok(z) = crate::util::gzip_compress(&a.body) {
                 if z.len() < a.body.len() {
-                    a.gzip = Some(z);
+                    a.gzip = Some(bytes::Bytes::from(z));
                 }
             }
         }

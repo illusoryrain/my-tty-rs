@@ -37,6 +37,7 @@ cargo build --release --locked
 # open http://127.0.0.1:7387/ and log in
 
 ./scripts/build-release.sh    # release + lto + strip -> target/release/my-tty
+cargo test --locked           # unit tests
 ./scripts/smoke.sh            # end-to-end smoke (needs node)
 ./scripts/browser-test.sh     # browser regression (needs node)
 ```
@@ -48,7 +49,7 @@ Configuration precedence and keys match the original project; see `my-tty.exampl
 - Every `/api/*` and `/ws` requires a valid session or a 30-second single-use ticket bound to a login session.
 - Password is kept only as a SHA-256 digest and compared in constant time; cookie is `HttpOnly; SameSite=Strict; Path=/`, with `Secure` only when a loopback reverse proxy sets `X-Forwarded-Proto: https`.
 - `Origin` is checked on every non-GET/HEAD request and WebSocket upgrade; forwarded headers are trusted only from loopback peers.
-- Rejects `TE + Content-Length`, unexpected request bodies, oversized/truncated bodies; body reads have overall deadlines; unauthenticated API rejects immediately with 401/close without reading slow bodies.
+- Rejects `TE + Content-Length`, unexpected request bodies, oversized/truncated bodies; 30-second request-header timeout and overall body deadlines; unauthenticated API rejects immediately with 401/close without reading slow bodies.
 - File paths reject absolute paths, `..`, NUL, non-UTF-8 and overlong components; writes use same-directory 0600 temp files + atomic replace, preserve metadata, and refuse hardlinked/foreign-owned/FIFO/directory targets.
 - SIGTERM/SIGINT stop accepting and reap all PTYs/SSH sessions.
 - TLS is out of scope: bind to loopback and terminate TLS at an external reverse proxy.

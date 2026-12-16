@@ -38,7 +38,7 @@ cargo build --release --locked
 # 打开 http://127.0.0.1:7387/ ，在登录框输入密码
 
 ./scripts/build-release.sh          # release + lto + strip，输出 target/release/my-tty
-cargo test                          # 单元测试（如有）
+cargo test --locked                 # 单元测试
 ./scripts/smoke.sh                  # 端到端：登录、文件、WebSocket+PTY、会话恢复（需要 node）
 ./scripts/browser-test.sh           # 浏览器回归（需要 node 与 tests/browser 依赖）
 ```
@@ -54,7 +54,7 @@ cargo test                          # 单元测试（如有）
 - 除登录接口外，所有 `/api/*` 与 `/ws` 都要求有效会话或一次性票据（30 秒、用后即废、绑定登录会话）。
 - 密码只保存 SHA-256 摘要并用常量时间比较；Cookie `HttpOnly; SameSite=Strict; Path=/`，仅在回环反向代理声明 `X-Forwarded-Proto: https` 时加 `Secure`。
 - 每次非 GET/HEAD 请求与 WebSocket 升级都校验 `Origin`，`X-Forwarded-Host` / `X-Forwarded-Proto` 只在回环对端时信任。
-- 拒绝 `TE + Content-Length`、未消费请求体、超限/截断 body；读取 body 有总时限；未认证 API 立即 401/close，不读取慢速 body。
+- 拒绝 `TE + Content-Length`、未消费请求体、超限/截断 body；请求头 30 秒超时、读取 body 有总时限；未认证 API 立即 401/close，不读取慢速 body。
 - 文件路径拒绝绝对路径、`..`、NUL、非 UTF-8 与超长组件；写入使用同目录 0600 临时文件 + 原子替换，覆盖前恢复原元数据，拒绝硬链接/非当前用户文件/fifo/目录。
 - 退出信号（SIGTERM/SIGINT）停止接受新连接并回收全部 shell/SSH 会话。
 - TLS 不在本程序范围内：默认只监听 `127.0.0.1`，公网访问请置于反向代理之后。

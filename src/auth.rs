@@ -304,3 +304,47 @@ pub fn set_cookie_value(value: Option<&str>, max_age_seconds: i64, secure: bool)
         None => format!("{COOKIE_NAME}=; Max-Age=0{tail}"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_validate_logout() {
+        let auth = Auth::new("correct horse", 7, 24);
+        assert!(auth.login("wrong").is_none());
+        let login = auth.login("correct horse").unwrap();
+        let raw = parse_cookie_id(&login.cookie).unwrap();
+        assert_eq!(auth.validate_id(&login.cookie), Some(raw));
+        assert!(auth.session_valid(&raw));
+        assert!(auth.logout(&login.cookie).is_some());
+        assert!(auth.validate_id(&login.cookie).is_none());
+        assert!(!auth.session_valid(&raw));
+    }
+
+    #[test]
+    fn ticket_is_one_time_and_session_bound() {
+        let auth = Auth::new("pw", 7, 24);
+        let login = auth.login("pw").unwrap();
+        let session = parse_cookie_id(&login.cookie).unwrap();
+        let ticket = auth.issue_ticket(session).unwrap();
+        assert_eq!(auth.consume_ticket(&ticket), Some(session));
+        assert_eq!(auth.consume_ticket(&ticket), None);
+        let next = auth.issue_ticket(session).unwrap();
+        auth.logout(&login.cookie);
+        assert_eq!(auth.consume_ticket(&next), None);
+        assert!(auth.issue_ticket(session).is_none());
+    }
+
+    #[test]
+    fn cookie_header_parsing() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            "other=1; my_tty_session = abc123; theme=dark".parse().unwrap(),
+        );
+        assert_eq!(cookie_from_headers(&headers), Some("abc123".to_string()));
+        assert!(set_cookie_value(Some("v"), 60, true).contains("Secure"));
+        assert!(set_cookie_value(None, 0, false).contains("Max-Age=0"));
+    }
+}

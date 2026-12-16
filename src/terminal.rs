@@ -19,7 +19,7 @@ pub const CLOSED_GRACE: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone)]
 pub enum OutMsg {
     Text(String),
-    Binary(Vec<u8>),
+    Binary(bytes::Bytes),
     Close(Option<(u16, String)>),
 }
 
@@ -354,7 +354,7 @@ impl Manager {
             let skip = (from - start_abs) as usize;
             let data: Vec<u8> = st.ring.iter().skip(skip).take(count).copied().collect();
             for chunk in data.chunks(64 * 1024) {
-                let _ = out_tx.try_send(OutMsg::Binary(chunk.to_vec()));
+                let _ = out_tx.try_send(OutMsg::Binary(bytes::Bytes::copy_from_slice(chunk)));
             }
         }
         if st.cwd_valid {
@@ -524,7 +524,7 @@ impl Manager {
 fn spawn_local_session(cfg: &Config, auth_session: [u8; 16]) -> Result<Arc<Session>, AttachError> {
     let spawned = pty::spawn_local(&cfg.shell, 80, 24).map_err(|_| AttachError::PtyFailed)?;
     let pty::SpawnedPty { master, reader, writer, child, pid } = spawned;
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(64);
+    let (out_tx, out_rx) = mpsc::channel::<bytes::Bytes>(64);
     std::thread::spawn(move || {
         let mut reader = reader;
         let mut buf = [0u8; 64 * 1024];
@@ -532,7 +532,7 @@ fn spawn_local_session(cfg: &Config, auth_session: [u8; 16]) -> Result<Arc<Sessi
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if out_tx.blocking_send(buf[..n].to_vec()).is_err() {
+                    if out_tx.blocking_send(bytes::Bytes::copy_from_slice(&buf[..n])).is_err() {
                         break;
                     }
                 }
@@ -577,10 +577,10 @@ fn spawn_local_session(cfg: &Config, auth_session: [u8; 16]) -> Result<Arc<Sessi
     Ok(session)
 }
 
-fn emit_output(session: &Arc<Session>, data: &[u8]) {
+fn emit_output(session: &Arc<Session>, data: bytes::Bytes) {
     let att = {
         let mut st = session.state.lock().unwrap();
-        st.append(data);
+        st.append(&data);
         if st.attachment.is_some() {
             st.last_activity = now_instant();
         }
@@ -588,7 +588,7 @@ fn emit_output(session: &Arc<Session>, data: &[u8]) {
     };
     if let Some(att) = att {
         if att.alive.load(Ordering::Acquire) {
-            if att.out_tx.try_send(OutMsg::Binary(data.to_vec())).is_err() {
+            if att.out_tx.try_send(OutMsg::Binary(data)).is_err() {
                 att.alive.store(false, Ordering::Release);
             }
         }
@@ -614,7 +614,7 @@ async fn finish_pump(session: &Arc<Session>) {
 async fn pump_local(
     session: Arc<Session>,
     mut stop_rx: watch::Receiver<bool>,
-    mut out_rx: mpsc::Receiver<Vec<u8>>,
+    mut out_rx: mpsc::Receiver<bytes::Bytes>,
 ) {
     let mut ticker = tokio::time::interval(Duration::from_millis(500));
     let mut last_cwd = Instant::now() - Duration::from_secs(1);
@@ -627,7 +627,7 @@ async fn pump_local(
             chunk = out_rx.recv() => {
                 match chunk {
                     Some(data) => {
-                        emit_output(&session, &data);
+                        emit_output(&session, data);
                         if last_cwd.elapsed() >= Duration::from_millis(100) {
                             last_cwd = Instant::now();
                             refresh_cwd(&session, false).await;
@@ -654,9 +654,9 @@ async fn pump_remote(
 ) {
     let initial = remote.take_initial_output();
     if !initial.is_empty() {
-        emit_output(&session, &initial);
+        emit_output(&session, bytes::Bytes::from(initial));
     }
-    let mut ticker = tokio::time::interval(Duration::from_millis(500));
+    let mut ticker = tokio::time::interval(Duration::from_millis(1000));
     loop {
         tokio::select! {
             biased;
@@ -665,8 +665,8 @@ async fn pump_remote(
             }
             msg = read_half.wait() => {
                 match msg {
-                    Some(ChannelMsg::Data { data }) => emit_output(&session, &data),
-                    Some(ChannelMsg::ExtendedData { data, .. }) => emit_output(&session, &data),
+                    Some(ChannelMsg::Data { data }) => emit_output(&session, data),
+                    Some(ChannelMsg::ExtendedData { data, .. }) => emit_output(&session, data),
                     Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => {
                         finish_pump(&session).await;
                         return;
