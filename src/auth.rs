@@ -1,6 +1,7 @@
 //! 登录会话：密码登录 -> 随机 session id -> HttpOnly Cookie。
 //! 会话只存在内存里，容量固定 256 个；票据一次性、30 秒有效。
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
@@ -67,6 +68,7 @@ pub struct Auth {
 
 struct AuthInner {
     sessions: Vec<StoredSession>,
+    index: HashMap<[u8; 16], usize>,
     tickets: Vec<StoredTicket>,
 }
 
@@ -81,6 +83,7 @@ impl Auth {
             idle_hours,
             inner: std::sync::Mutex::new(AuthInner {
                 sessions: vec![StoredSession::default(); MAX_SESSIONS],
+                index: HashMap::with_capacity(MAX_SESSIONS),
                 tickets: vec![StoredTicket::default(); MAX_TICKETS],
             }),
         }
@@ -120,6 +123,14 @@ impl Auth {
                 slot = i;
             }
         }
+        let old_id = if inner.sessions[slot].used {
+            Some(inner.sessions[slot].id)
+        } else {
+            None
+        };
+        if let Some(id) = old_id {
+            inner.index.remove(&id);
+        }
         let id: [u8; 16] = crate::util::random_bytes();
         inner.sessions[slot] = StoredSession {
             id,
@@ -127,6 +138,7 @@ impl Auth {
             last_seen: now,
             used: true,
         };
+        inner.index.insert(id, slot);
         let now_s = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -136,20 +148,22 @@ impl Auth {
     }
 
     fn session_valid_locked(inner: &AuthInner, raw: &[u8; 16], now: Duration, idle_limit: Option<Duration>) -> bool {
-        for s in &inner.sessions {
-            if s.used && constant_time_eq(&s.id, raw) {
-                if s.expires <= now {
-                    return false;
-                }
-                if let Some(limit) = idle_limit {
-                    if now.saturating_sub(s.last_seen) > limit {
-                        return false;
-                    }
-                }
-                return true;
+        let Some(&slot) = inner.index.get(raw) else {
+            return false;
+        };
+        let s = &inner.sessions[slot];
+        if !s.used || !constant_time_eq(&s.id, raw) {
+            return false;
+        }
+        if s.expires <= now {
+            return false;
+        }
+        if let Some(limit) = idle_limit {
+            if now.saturating_sub(s.last_seen) > limit {
+                return false;
             }
         }
-        false
+        true
     }
 
     pub fn validate_id(&self, cookie_value: &str) -> Option<[u8; 16]> {
@@ -157,23 +171,29 @@ impl Auth {
         let now = now();
         let idle_limit = self.idle_limit();
         let mut inner = self.inner.lock().unwrap();
-        for s in inner.sessions.iter_mut() {
-            if s.used && constant_time_eq(&s.id, &raw) {
-                if s.expires <= now {
-                    s.used = false;
-                    return None;
-                }
-                if let Some(limit) = idle_limit {
-                    if now.saturating_sub(s.last_seen) > limit {
-                        s.used = false;
-                        return None;
-                    }
-                }
+        let slot = *inner.index.get(&raw)?;
+        let mut drop_slot = false;
+        let result = {
+            let s = &mut inner.sessions[slot];
+            if !s.used || !constant_time_eq(&s.id, &raw) {
+                None
+            } else if s.expires <= now {
+                s.used = false;
+                drop_slot = true;
+                None
+            } else if idle_limit.is_some_and(|limit| now.saturating_sub(s.last_seen) > limit) {
+                s.used = false;
+                drop_slot = true;
+                None
+            } else {
                 s.last_seen = now;
-                return Some(raw);
+                Some(raw)
             }
+        };
+        if drop_slot {
+            inner.index.remove(&raw);
         }
-        None
+        result
     }
 
     pub fn session_valid(&self, raw: &[u8; 16]) -> bool {
@@ -241,33 +261,35 @@ impl Auth {
     pub fn logout(&self, cookie_value: &str) -> Option<[u8; 16]> {
         let raw = parse_cookie_id(cookie_value)?;
         let mut inner = self.inner.lock().unwrap();
-        for s in inner.sessions.iter_mut() {
-            if s.used && constant_time_eq(&s.id, &raw) {
-                s.used = false;
-                s.expires = Duration::ZERO;
-                return Some(raw);
-            }
+        let slot = *inner.index.get(&raw)?;
+        let s = &mut inner.sessions[slot];
+        if !s.used || !constant_time_eq(&s.id, &raw) {
+            return None;
         }
-        None
+        s.used = false;
+        s.expires = Duration::ZERO;
+        inner.index.remove(&raw);
+        Some(raw)
     }
 
     pub fn sweep(&self) {
         let now = now();
         let idle = self.idle_limit();
         let mut inner = self.inner.lock().unwrap();
+        let mut remove_ids: Vec<[u8; 16]> = Vec::new();
         for s in inner.sessions.iter_mut() {
             if !s.used {
                 continue;
             }
-            if s.expires <= now {
+            let expired = s.expires <= now;
+            let idle_expired = idle.is_some_and(|limit| now.saturating_sub(s.last_seen) > limit);
+            if expired || idle_expired {
                 s.used = false;
-                continue;
+                remove_ids.push(s.id);
             }
-            if let Some(limit) = idle {
-                if now.saturating_sub(s.last_seen) > limit {
-                    s.used = false;
-                }
-            }
+        }
+        for id in remove_ids {
+            inner.index.remove(&id);
         }
         for t in inner.tickets.iter_mut() {
             if t.used && t.expires <= now {

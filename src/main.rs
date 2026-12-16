@@ -96,15 +96,34 @@ async fn run(cfg: config::Config) -> std::io::Result<()> {
         }
     });
 
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let serve = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal());
-    let result = serve.await;
+    .with_graceful_shutdown(async move {
+        let _ = shutdown_rx.wait_for(|v| *v).await;
+    });
+    let serve_fut = async move { serve.await };
+    tokio::pin!(serve_fut);
+    let signal_fut = async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    };
+    tokio::pin!(signal_fut);
+    let result = tokio::select! {
+        res = &mut serve_fut => res,
+        _ = &mut signal_fut => {
+            eprintln!("正在退出：回收 shell…");
+            maint.abort();
+            let _ = tokio::time::timeout(Duration::from_secs(5), manager.shutdown()).await;
+            match tokio::time::timeout(Duration::from_secs(2), &mut serve_fut).await {
+                Ok(r) => r,
+                Err(_) => Ok(()),
+            }
+        }
+    };
     maint.abort();
-    eprintln!("正在退出：回收 shell…");
-    manager.shutdown().await;
     eprintln!("已退出");
     result
 }

@@ -4,7 +4,7 @@ use super::config::{self, AddError};
 use crate::fs::path as fspath;
 use crate::fs::{FsError, MAX_LIST_ENTRIES, MAX_READ, MAX_UPLOAD, MAX_WRITE};
 use crate::http::{self, AppState};
-use crate::http::{close_error, fail_json, json_response, read_body_limited, BodyError};
+use crate::http::{close_error, fail_json, json_response, json_response_async, read_body_limited, BodyError};
 use crate::terminal::Session;
 use crate::util::{accepts_gzip, content_version, parse_hex_16, query_param, query_param_raw};
 use axum::body::Body;
@@ -371,7 +371,7 @@ async fn handle_list(state: &AppState, auth_session: [u8; 16], target: &str, gz:
         a.name.as_bytes().cmp(b.name.as_bytes())
     });
     let arr: Vec<_> = entries.into_iter().map(|e| json!({"name": e.name, "kind": e.kind, "size": e.size})).collect();
-    json_response(StatusCode::OK, &json!({"path": rel, "entries": arr, "truncated": truncated}), gz)
+    json_response_async(StatusCode::OK, &json!({"path": rel, "entries": arr, "truncated": truncated}), gz).await
 }
 
 async fn handle_read(state: &AppState, auth_session: [u8; 16], target: &str, gz: bool) -> Response {
@@ -410,11 +410,12 @@ async fn handle_read(state: &AppState, auth_session: [u8; 16], target: &str, gz:
     }
     let version = content_version(&bytes);
     let content = String::from_utf8_lossy(&bytes).into_owned();
-    json_response(
+    json_response_async(
         StatusCode::OK,
         &json!({"path": rel, "content": content, "size": meta.len(), "version": version}),
         gz,
     )
+    .await
 }
 
 async fn handle_write(
@@ -686,13 +687,15 @@ async fn handle_upload(
     };
     let rand_hex = crate::util::hex_lower(&crate::util::random_bytes::<8>());
     let tmp = if dir == "/" { format!("/.my-tty-tmp-{rand_hex}") } else { format!("{dir}/.my-tty-tmp-{rand_hex}") };
-    let sftp = remote.sftp.lock().await;
-    let mut file = match sftp
-        .open_with_flags(tmp.as_str(), OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE)
-        .await
-    {
-        Ok(f) => f,
-        Err(e) => return sftp_err(e),
+    let mut file = {
+        let sftp = remote.sftp.lock().await;
+        match sftp
+            .open_with_flags(tmp.as_str(), OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE)
+            .await
+        {
+            Ok(f) => f,
+            Err(e) => return sftp_err(e),
+        }
     };
     let mut stream = body.into_data_stream();
     let mut total: u64 = 0;
@@ -725,6 +728,7 @@ async fn handle_upload(
         }
     }
     let close_ok = file.close().await.is_ok();
+    let sftp = remote.sftp.lock().await;
     if let Some((status, code, close)) = failure {
         delete_quietly(&sftp, &tmp).await;
         return if close {

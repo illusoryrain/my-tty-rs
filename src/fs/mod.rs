@@ -6,11 +6,12 @@ pub mod path;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use futures_util::StreamExt;
+use tokio::io::AsyncReadExt;
 use serde_json::json;
 use std::fs as stdfs;
 use std::path::Path;
 
-use crate::http::{fail_json, json_response, stream_bytes_response, Resp};
+use crate::http::{fail_json, json_response, json_response_async, Resp};
 use crate::util::{accepts_gzip, query_param_raw};
 use path::*;
 
@@ -282,7 +283,7 @@ async fn list(target: &str, gz: bool, headers: &HeaderMap) -> Result<Resp, FsErr
     let arr: Vec<_> = entries.into_iter().map(|e| json!({"name": e.name, "kind": e.kind, "size": e.size})).collect();
     let payload = json!({"path": rel, "entries": arr, "truncated": truncated});
     let _ = headers;
-    Ok(json_response(StatusCode::OK, &payload, gz))
+    Ok(json_response_async(StatusCode::OK, &payload, gz).await)
 }
 
 async fn read_file(target: &str, gz: bool) -> Result<Resp, FsError> {
@@ -308,7 +309,7 @@ async fn read_file(target: &str, gz: bool) -> Result<Resp, FsError> {
     let version = crate::util::content_version(&bytes);
     let content = String::from_utf8(bytes).map_err(|_| FsError::BinaryFile)?;
     let payload = json!({"path": rel, "content": content, "size": meta.len(), "version": version});
-    Ok(json_response(StatusCode::OK, &payload, gz))
+    Ok(json_response_async(StatusCode::OK, &payload, gz).await)
 }
 
 fn base_matches(abs: &Path, base: &[u8]) -> Result<bool, FsError> {
@@ -364,7 +365,7 @@ async fn write_file(target: &str, headers: &HeaderMap, body: Body, gz: bool) -> 
         metadata::existing_meta(&abs)?
     };
     let mut staged = metadata::Staged::create(&abs, meta)?;
-    staged.write_all(&body_bytes).map_err(map_io)?;
+    tokio::task::block_in_place(|| staged.write_all(&body_bytes)).map_err(map_io)?;
     staged.finish()?;
     if exclusive {
         staged.link_exclusive()?;
@@ -407,7 +408,7 @@ async fn upload_file(target: &str, headers: &HeaderMap, body: Body, gz: bool) ->
         if total > MAX_UPLOAD as u64 {
             return Err(FsError::UploadTooLarge);
         }
-        staged.write_all(&chunk).map_err(map_io)?;
+        tokio::task::block_in_place(|| staged.write_all(&chunk)).map_err(map_io)?;
     }
     staged.finish()?;
     staged.replace()?;
@@ -488,7 +489,7 @@ async fn download_file(target: &str, headers: &HeaderMap, _gz: bool) -> Result<R
         return Err(FsError::NotAFile);
     }
     let size = meta.len();
-    let mut file = stdfs::File::open(&abs).map_err(map_io)?;
+    let mut file = tokio::fs::File::open(&abs).await.map_err(map_io)?;
     let name = basename(&rel);
     let disposition = content_disposition(&name);
     let mut hdrs = HeaderMap::new();
@@ -498,27 +499,35 @@ async fn download_file(target: &str, headers: &HeaderMap, _gz: bool) -> Result<R
     hdrs.insert("x-content-type-options", "nosniff".parse().unwrap());
     hdrs.insert(axum::http::header::CONTENT_LENGTH, size.to_string().parse().unwrap());
     let _ = headers;
-    let response = stream_bytes_response(StatusCode::OK, hdrs, move |tx| {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(32);
+    tokio::spawn(async move {
         let mut remaining = size;
         let mut buf = vec![0u8; 64 * 1024];
         while remaining > 0 {
             let want = remaining.min(buf.len() as u64) as usize;
-            match std::io::Read::read(&mut file, &mut buf[..want]) {
+            match file.read(&mut buf[..want]).await {
                 Ok(0) => break,
                 Ok(n) => {
                     remaining -= n as u64;
-                    if tx.blocking_send(Ok(bytes::Bytes::copy_from_slice(&buf[..n]))).is_err() {
+                    if tx.send(Ok(bytes::Bytes::copy_from_slice(&buf[..n]))).await.is_err() {
                         break;
                     }
                 }
                 Err(_) => {
-                    let _ = tx.blocking_send(Err(std::io::Error::new(std::io::ErrorKind::Other, "read failed")));
+                    let _ = tx.send(Err(std::io::Error::new(std::io::ErrorKind::Other, "read failed"))).await;
                     break;
                 }
             }
         }
     });
-    Ok(response)
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    let mut builder = axum::response::Response::builder().status(StatusCode::OK);
+    for (k, v) in hdrs.iter() {
+        builder = builder.header(k, v);
+    }
+    let mut resp = builder.body(Body::from_stream(stream)).unwrap();
+    crate::http::add_security_headers(&mut resp);
+    Ok(resp)
 }
 
 pub fn kind_from_remote(ft: russh_sftp::protocol::FileType) -> &'static str {

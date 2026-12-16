@@ -133,7 +133,9 @@ async fn check_plain_key(cfg: &HandlerCfg, pk: &PublicKey) -> Result<bool, SshEr
             Strict::AcceptNew => {
                 prompt_host_key(cfg, pk, false).await?;
                 if let Some(path) = &cfg.learn_path {
-                    let _ = known_hosts::learn_host_key(&cfg.host_lookup, cfg.port, pk, path);
+                    if let Err(e) = known_hosts::learn_host_key(&cfg.host_lookup, cfg.port, pk, path) {
+                        eprintln!("known_hosts 写入失败: {e}");
+                    }
                 }
                 Ok(true)
             }
@@ -144,7 +146,9 @@ async fn check_plain_key(cfg: &HandlerCfg, pk: &PublicKey) -> Result<bool, SshEr
             Strict::AcceptNew => {
                 prompt_host_key(cfg, pk, true).await?;
                 if let Some(path) = &cfg.learn_path {
-                    let _ = known_hosts::learn_host_key(&cfg.host_lookup, cfg.port, pk, path);
+                    if let Err(e) = known_hosts::learn_host_key(&cfg.host_lookup, cfg.port, pk, path) {
+                        eprintln!("known_hosts 写入失败: {e}");
+                    }
                 }
                 Ok(true)
             }
@@ -190,7 +194,9 @@ async fn check_host_certificate(cfg: &HandlerCfg, cert: &Certificate) -> Result<
         Strict::AcceptNew => {
             prompt_host_key(cfg, &pk, host_status == HostKeyStatus::Changed).await?;
             if let Some(path) = &cfg.learn_path {
-                let _ = known_hosts::learn_authority(&cfg.host_lookup, cfg.port, &ca_pk, path);
+                if let Err(e) = known_hosts::learn_authority(&cfg.host_lookup, cfg.port, &ca_pk, path) {
+                    eprintln!("known_hosts 写入失败: {e}");
+                }
             }
             Ok(true)
         }

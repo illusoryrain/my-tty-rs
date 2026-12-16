@@ -3,7 +3,6 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
-use bytes::Bytes;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
@@ -69,17 +68,7 @@ pub fn plain_response(status: StatusCode, body: &str, close: bool) -> Resp {
     with_common(status, "text/plain; charset=utf-8", Body::from(body.to_string()), close)
 }
 
-pub fn json_bytes_response(status: StatusCode, raw: Vec<u8>, allow_gzip: bool, close: bool) -> Resp {
-    let mut body = raw;
-    let mut gzipped = false;
-    if allow_gzip && body.len() >= 1024 {
-        if let Ok(z) = crate::util::gzip_compress(&body) {
-            if z.len() < body.len() {
-                body = z;
-                gzipped = true;
-            }
-        }
-    }
+fn json_bytes_response_encoded(status: StatusCode, body: Vec<u8>, gzipped: bool, close: bool) -> Resp {
     let mut builder = Response::builder()
         .status(status)
         .header(axum::http::header::CONTENT_TYPE, "application/json; charset=utf-8")
@@ -97,12 +86,63 @@ pub fn json_bytes_response(status: StatusCode, raw: Vec<u8>, allow_gzip: bool, c
     resp
 }
 
+pub fn json_bytes_response(status: StatusCode, raw: Vec<u8>, allow_gzip: bool, close: bool) -> Resp {
+    let mut body = raw;
+    let mut gzipped = false;
+    if allow_gzip && body.len() >= 1024 {
+        if let Ok(z) = crate::util::gzip_compress(&body) {
+            if z.len() < body.len() {
+                body = z;
+                gzipped = true;
+            }
+        }
+    }
+    json_bytes_response_encoded(status, body, gzipped, close)
+}
+
 pub fn json_response<T: serde::Serialize>(status: StatusCode, value: &T, allow_gzip: bool) -> Resp {
     match serde_json::to_vec(value) {
         Ok(raw) => json_bytes_response(status, raw, allow_gzip, false),
-        Err(_) => json_bytes_response(
+        Err(_) => json_bytes_response_encoded(
             StatusCode::INTERNAL_SERVER_ERROR,
             br#"{"error":"json_encode_failed"}"#.to_vec(),
+            false,
+            false,
+        ),
+    }
+}
+
+/// 对较大的 JSON 响应在 blocking 线程池中做 gzip，避免阻塞 Tokio 工作线程。
+pub async fn json_response_async<T: serde::Serialize + Sync>(
+    status: StatusCode,
+    value: &T,
+    allow_gzip: bool,
+) -> Resp {
+    let Ok(raw) = serde_json::to_vec(value) else {
+        return json_bytes_response_encoded(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            br#"{"error":"json_encode_failed"}"#.to_vec(),
+            false,
+            false,
+        );
+    };
+    if !allow_gzip || raw.len() < 1024 {
+        return json_bytes_response_encoded(status, raw, false, false);
+    }
+    match tokio::task::spawn_blocking(move || {
+        if let Ok(z) = crate::util::gzip_compress(&raw) {
+            if z.len() < raw.len() {
+                return (z, true);
+            }
+        }
+        (raw, false)
+    })
+    .await
+    {
+        Ok((body, gzipped)) => json_bytes_response_encoded(status, body, gzipped, false),
+        Err(_) => json_bytes_response_encoded(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            br#"{"error":"gzip_failed"}"#.to_vec(),
             false,
             false,
         ),
@@ -192,25 +232,6 @@ pub fn upload_deadline(headers: &HeaderMap) -> tokio::time::Instant {
     let bytes = content_length(headers).unwrap_or(64 * 1024 * 1024);
     let secs = (120u64 + bytes / 32_768).min(3600);
     tokio::time::Instant::now() + Duration::from_secs(secs)
-}
-
-pub fn stream_bytes_response<F>(status: StatusCode, headers: HeaderMap, producer: F) -> Resp
-where
-    F: FnOnce(tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>) + Send + 'static,
-{
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
-    std::thread::spawn(move || {
-        producer(tx);
-    });
-    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
-    let body = Body::from_stream(stream);
-    let mut builder = Response::builder().status(status);
-    for (k, v) in headers.iter() {
-        builder = builder.header(k, v);
-    }
-    let mut resp = builder.body(body).unwrap();
-    add_security_headers(&mut resp);
-    resp
 }
 
 pub fn peer_is_loopback(peer: IpAddr) -> bool {

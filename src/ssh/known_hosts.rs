@@ -65,6 +65,9 @@ pub fn check_host_key(host: &str, port: u16, key: &PublicKey, paths: &[PathBuf])
     let mut revoked = false;
     let mut other = false;
     for path in paths {
+        if fs::metadata(path).map(|m| m.len() > 4 * 1024 * 1024).unwrap_or(true) {
+            continue;
+        }
         let Ok(data) = fs::read_to_string(path) else { continue };
         for raw in data.lines() {
             let line = raw.trim();
@@ -116,6 +119,9 @@ pub fn check_host_key(host: &str, port: u16, key: &PublicKey, paths: &[PathBuf])
 pub fn check_authority(host: &str, port: u16, ca_key: &PublicKey, paths: &[PathBuf]) -> bool {
     let names = host_names(host, port);
     for path in paths {
+        if fs::metadata(path).map(|m| m.len() > 4 * 1024 * 1024).unwrap_or(true) {
+            continue;
+        }
         let Ok(data) = fs::read_to_string(path) else { continue };
         for raw in data.lines() {
             let line = raw.trim();

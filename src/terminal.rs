@@ -515,9 +515,7 @@ impl Manager {
             }
             drop(st);
         }
-        for s in all {
-            stop_session_async(s).await;
-        }
+        futures_util::future::join_all(all.into_iter().map(stop_session_async)).await;
     }
 }
 
