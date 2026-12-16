@@ -1,0 +1,280 @@
+
+#workspace {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  background: var(--line);
+}
+
+.tab-workspace {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  gap: 1px;
+  background: var(--line);
+  grid-auto-flow: row;
+}
+
+.tab-workspace[hidden] {
+  display: none;
+}
+
+.pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  border: 1px solid transparent;
+  container-type: inline-size;
+}
+
+.pane.active {
+  border-color: var(--pane-line);
+}
+
+/* 悬浮标题栏：不占布局高度，悬停/聚焦/出错时浮出。 */
+.pane-bar {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 12px);
+  height: 22px;
+  padding: 0 4px 0 7px;
+  background: var(--pane-bar);
+  border: 1px solid var(--pane-bar-line);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px var(--shadow-soft);
+  font-size: 11px;
+  color: var(--dim);
+  user-select: none;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 120ms ease, transform 120ms ease;
+  pointer-events: none;
+}
+
+.pane-bar.dragging {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  cursor: grabbing;
+}
+
+.pane:hover .pane-bar,
+.pane:focus-within .pane-bar,
+.pane-bar.attention {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .pane.active .pane-bar {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+}
+
+/* 抓手是唯一能拖动状态栏的地方，点击状态文字仍然是重连。 */
+.pane-grip {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 12px;
+  cursor: grab;
+  touch-action: none;
+  background-image: radial-gradient(circle, var(--muted) 1px, transparent 1px);
+  background-size: 4px 4px;
+}
+
+.pane-grip:active {
+  cursor: grabbing;
+}
+
+.pane-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+
+.pane-dot.ok {
+  background: var(--ok);
+}
+
+.pane-dot.error {
+  background: var(--err);
+}
+
+.pane-dot.pending {
+  background: var(--accent);
+}
+
+.pane-status {
+  cursor: default;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane-status.error {
+  color: var(--err);
+  cursor: pointer;
+}
+
+.pane-status.ok {
+  color: var(--ok);
+}
+
+.pane-close {
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+.pane-close:hover {
+  color: var(--err);
+  background: transparent;
+}
+
+.pane-search-toggle,
+.pane-search > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+}
+
+.pane-search-toggle:hover,
+.pane-search > button:hover {
+  color: var(--fg);
+  background: transparent;
+}
+
+.pane-search-toggle .ico,
+.pane-search > button .ico {
+  width: 11px;
+  height: 11px;
+}
+
+.pane-bar.searching {
+  width: min(320px, calc(100% - 12px));
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+/* 搜索展开时把连接状态和关闭 pane 的位置让给输入框；出错时保留状态以便重连。 */
+.pane-bar.searching .pane-search-toggle,
+.pane-bar.searching .pane-close,
+.pane-bar.searching .pane-dot:not(.error),
+.pane-bar.searching .pane-status:not(.error) {
+  display: none;
+}
+
+.pane-bar.searching .pane-status.error {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* 极窄分屏里优先保证输入框宽度，收起拖动手柄和上下匹配按钮。 */
+@container (max-width: 220px) {
+  .pane-bar.searching {
+    width: calc(100% - 12px);
+  }
+
+  .pane-bar.searching .pane-grip,
+  .pane-bar.searching .pane-search-prev,
+  .pane-bar.searching .pane-search-next {
+    display: none;
+  }
+}
+
+.pane-search {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pane-search[hidden] {
+  display: none;
+}
+
+.pane-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--pane-bar-line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+  outline: none;
+}
+
+.pane-search-input:focus {
+  border-color: var(--accent);
+}
+
+.pane-search-status {
+  flex: 0 0 auto;
+  color: var(--err);
+  white-space: nowrap;
+}
+
+.pane-term {
+  --pane-pad-x: 8px;
+  --pane-pad-y: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--pane-pad-y) var(--pane-pad-x);
+  overflow: hidden;
+}
+
+.pane-term .xterm {
+  height: 100%;
+}
+
+.pane-term .xterm-viewport {
+  /* xterm.css 默认把 viewport 底色写死为 #000；行数取整后底部会露出一条黑边。 */
+  background-color: transparent !important;
+  /* 滚动条只用 xterm 自己画的那一条；原生 viewport 滚动条隐藏，避免两条同时出现。 */
+  scrollbar-width: none;
+  /* xterm 的 viewport 只显式设置 overflow-y；按 CSS 规则 overflow-x 会变成
+     auto。屏幕宽度哪怕多 1px 也会出现横向滚动条，把终端底部整体抬起来。 */
+  overflow-x: hidden;
+}
+
+.pane-term .xterm-viewport::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+/* xterm 的滚动条宽度写死为 14px；这里统一改成 6px（slider 的 inline width 也一起改）。 */
+.pane-term .xterm-scrollable-element > .scrollbar.vertical,
+.pane-term .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  width: 6px !important;
+}
+
+.pane-term .xterm {
+  background-color: var(--term-bg);
+}
+

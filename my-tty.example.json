@@ -1,0 +1,11 @@
+{
+  "host": "127.0.0.1",
+  "port": 7387,
+  "shell": "/bin/bash",
+  "password": "replace-with-a-long-random-password",
+  "session_ttl_days": 7,
+  "session_idle_hours": 24,
+  "max_tcp_connections": 0,
+  "max_terminals": 0,
+  "pty_idle_minutes": 30
+}

@@ -1,0 +1,45 @@
+#keys {
+  display: none;
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 5px 6px;
+  overflow-x: auto;
+  background: var(--bar);
+  border-top: 1px solid var(--line);
+}
+
+#keys[hidden] {
+  display: none;
+}
+
+#keys button {
+  flex: 0 0 auto;
+  min-width: 36px;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+
+#keys button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+@media (pointer: coarse) {
+  #keys {
+    display: flex;
+  }
+}
+
+@media (max-width: 820px) {
+  #keys {
+    display: flex;
+  }
+}
+
+/* 底部按键条已经有 ^C；窄屏/触摸设备不再显示顶栏里重复的那个。
+   注意用 #bar #send-interrupt 压过前面的 #bar button { display:inline-flex }。 */
+@media (max-width: 820px), (pointer: coarse) {
+  #bar #send-interrupt {
+    display: none;
+  }
+}
