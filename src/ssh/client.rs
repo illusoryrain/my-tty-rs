@@ -4,14 +4,14 @@ use super::known_hosts::{self, HostKeyStatus};
 use russh::client::{AuthResult, Handle, Handler, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::agent::AgentIdentity;
-use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{Certificate, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect};
-use russh_sftp::client::SftpSession;
+use russh_sftp::client::{RawSftpSession, SftpSession};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
 #[derive(Debug)]
@@ -106,6 +106,97 @@ struct ClientHandler {
     cfg: HandlerCfg,
 }
 
+async fn prompt_host_key(cfg: &HandlerCfg, pk: &PublicKey, changed: bool) -> Result<bool, SshError> {
+    if !cfg.prompt.interactive() {
+        return Err(if changed { SshError::HostKeyChanged } else { SshError::UnknownHostKey });
+    }
+    let fp = known_hosts::fingerprint(pk);
+    let answer = cfg
+        .prompt
+        .ask(json!({"t":"hostkey","host":cfg.host_display,"fingerprint":fp,"changed":changed}))
+        .await;
+    let accept = answer.and_then(|v| v.get("accept").and_then(|b| b.as_bool())).unwrap_or(false);
+    if !accept {
+        return Err(if changed { SshError::HostKeyChanged } else { SshError::HostKeyRejected });
+    }
+    Ok(true)
+}
+
+async fn check_plain_key(cfg: &HandlerCfg, pk: &PublicKey) -> Result<bool, SshError> {
+    let status = known_hosts::check_host_key(&cfg.host_lookup, cfg.port, pk, &cfg.known_hosts_paths);
+    match status {
+        HostKeyStatus::Revoked => Err(SshError::RevokedHostKey),
+        HostKeyStatus::Known => Ok(true),
+        HostKeyStatus::Unknown => match cfg.strict {
+            Strict::No => Ok(true),
+            Strict::Yes => Err(SshError::HostKeyRejected),
+            Strict::AcceptNew => {
+                prompt_host_key(cfg, pk, false).await?;
+                if let Some(path) = &cfg.learn_path {
+                    let _ = known_hosts::learn_host_key(&cfg.host_lookup, cfg.port, pk, path);
+                }
+                Ok(true)
+            }
+        },
+        HostKeyStatus::Changed => match cfg.strict {
+            Strict::No => Ok(true),
+            Strict::Yes => Err(SshError::HostKeyChanged),
+            Strict::AcceptNew => {
+                prompt_host_key(cfg, pk, true).await?;
+                if let Some(path) = &cfg.learn_path {
+                    let _ = known_hosts::learn_host_key(&cfg.host_lookup, cfg.port, pk, path);
+                }
+                Ok(true)
+            }
+        },
+    }
+}
+
+async fn check_host_certificate(cfg: &HandlerCfg, cert: &Certificate) -> Result<bool, SshError> {
+    if !cert.cert_type().is_host() || cert.verify_signature().is_err() {
+        return Err(SshError::HostKeyRejected);
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    if now < cert.valid_after() || now >= cert.valid_before() {
+        return Err(SshError::HostKeyRejected);
+    }
+    let principals = cert.valid_principals();
+    if !principals.is_empty() {
+        let host_l = cfg.host_lookup.to_ascii_lowercase();
+        let ok = principals.iter().any(|p| {
+            let pl = p.to_ascii_lowercase();
+            crate::ssh::config::glob_match(&pl, &host_l)
+        });
+        if !ok {
+            return Err(SshError::HostKeyRejected);
+        }
+    }
+    let pk = PublicKey::new(cert.public_key().clone(), "");
+    let ca_pk = PublicKey::new(cert.signature_key().clone(), "");
+    let host_status = known_hosts::check_host_key(&cfg.host_lookup, cfg.port, &pk, &cfg.known_hosts_paths);
+    let ca_status = known_hosts::check_host_key(&cfg.host_lookup, cfg.port, &ca_pk, &cfg.known_hosts_paths);
+    if host_status == HostKeyStatus::Revoked || ca_status == HostKeyStatus::Revoked {
+        return Err(SshError::RevokedHostKey);
+    }
+    if host_status == HostKeyStatus::Known {
+        return Ok(true);
+    }
+    if known_hosts::check_authority(&cfg.host_lookup, cfg.port, &ca_pk, &cfg.known_hosts_paths) {
+        return Ok(true);
+    }
+    match cfg.strict {
+        Strict::No => Ok(true),
+        Strict::Yes => Err(SshError::HostKeyRejected),
+        Strict::AcceptNew => {
+            prompt_host_key(cfg, &pk, host_status == HostKeyStatus::Changed).await?;
+            if let Some(path) = &cfg.learn_path {
+                let _ = known_hosts::learn_authority(&cfg.host_lookup, cfg.port, &ca_pk, path);
+            }
+            Ok(true)
+        }
+    }
+}
+
 impl Handler for ClientHandler {
     type Error = SshError;
 
@@ -113,65 +204,12 @@ impl Handler for ClientHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let pk = server_public_key.public_key();
         let cfg = self.cfg.clone();
-        let status = known_hosts::check_host_key(&cfg.host_lookup, cfg.port, &pk, &cfg.known_hosts_paths);
-        match status {
-            HostKeyStatus::Revoked => Err(SshError::RevokedHostKey),
-            HostKeyStatus::Known => Ok(true),
-            HostKeyStatus::Unknown => match cfg.strict {
-                Strict::No => {
-                    if let Some(path) = &cfg.learn_path {
-                        let _ = known_hosts::learn_host_key(&cfg.host_lookup, cfg.port, &pk, path);
-                    }
-                    Ok(true)
-                }
-                Strict::Yes | Strict::AcceptNew => {
-                    if !cfg.prompt.interactive() {
-                        return Err(SshError::UnknownHostKey);
-                    }
-                    let fp = known_hosts::fingerprint(&pk);
-                    let answer = cfg
-                        .prompt
-                        .ask(json!({"t":"hostkey","host":cfg.host_display,"fingerprint":fp,"changed":false}))
-                        .await;
-                    let accept = answer.and_then(|v| v.get("accept").and_then(|b| b.as_bool())).unwrap_or(false);
-                    if !accept {
-                        return Err(SshError::HostKeyRejected);
-                    }
-                    if let Some(path) = &cfg.learn_path {
-                        let _ = known_hosts::learn_host_key(&cfg.host_lookup, cfg.port, &pk, path);
-                    }
-                    Ok(true)
-                }
-            },
-            HostKeyStatus::Changed => match cfg.strict {
-                Strict::No => {
-                    if let Some(path) = &cfg.learn_path {
-                        let _ = known_hosts::learn_host_key(&cfg.host_lookup, cfg.port, &pk, path);
-                    }
-                    Ok(true)
-                }
-                Strict::Yes | Strict::AcceptNew => {
-                    if !cfg.prompt.interactive() {
-                        return Err(SshError::HostKeyChanged);
-                    }
-                    let fp = known_hosts::fingerprint(&pk);
-                    let answer = cfg
-                        .prompt
-                        .ask(json!({"t":"hostkey","host":cfg.host_display,"fingerprint":fp,"changed":true}))
-                        .await;
-                    let accept = answer.and_then(|v| v.get("accept").and_then(|b| b.as_bool())).unwrap_or(false);
-                    if !accept {
-                        return Err(SshError::HostKeyRejected);
-                    }
-                    if let Some(path) = &cfg.learn_path {
-                        let _ = known_hosts::learn_host_key(&cfg.host_lookup, cfg.port, &pk, path);
-                    }
-                    Ok(true)
-                }
-            },
+        if let Some(cert) = server_public_key.certificate() {
+            return check_host_certificate(&cfg, cert).await;
         }
+        let pk = server_public_key.public_key();
+        check_plain_key(&cfg, &pk).await
     }
 }
 
@@ -210,6 +248,11 @@ fn build_russh_config(rc: &Resolved) -> Arc<russh::client::Config> {
     }
     let mut preferred = russh::Preferred::default();
     preferred.compression = Cow::Borrowed(&[russh::compression::NONE]);
+    preferred.host_key_certificates = Cow::Owned(vec![
+        russh::keys::Algorithm::Ed25519,
+        russh::keys::Algorithm::Ecdsa { curve: russh::keys::EcdsaCurve::NistP256 },
+        russh::keys::Algorithm::Rsa { hash: Some(russh::keys::HashAlg::Sha256) },
+    ]);
     cfg.preferred = preferred;
     Arc::new(cfg)
 }
@@ -708,6 +751,7 @@ pub async fn probe(alias: &str, password: Option<&str>) -> ProbeResult {
 pub struct RemoteConn {
     handle: Arc<AsyncMutex<Handle<ClientHandler>>>,
     pub sftp: AsyncMutex<SftpSession>,
+    pub raw_sftp: AsyncMutex<Option<RawSftpSession>>,
     term_write: AsyncMutex<Option<ChannelWriteHalf<russh::client::Msg>>>,
     term_read: AsyncMutex<Option<ChannelReadHalf>>,
     initial_output: StdMutex<Vec<u8>>,
@@ -804,6 +848,17 @@ pub async fn establish_remote(
     let sftp = SftpSession::new(sftp_channel.into_stream())
         .await
         .map_err(|_| SshError::ChannelFailed)?;
+    let raw_sftp: Option<RawSftpSession> = async {
+        let raw_channel = {
+            let h = authed.handle.lock().await;
+            h.channel_open_session().await.ok()?
+        };
+        raw_channel.request_subsystem(true, "sftp").await.ok()?;
+        let raw = RawSftpSession::new(raw_channel.into_stream());
+        raw.init().await.ok()?;
+        Some(raw)
+    }
+    .await;
     let home = sftp
         .canonicalize(".")
         .await
@@ -846,6 +901,7 @@ pub async fn establish_remote(
     Ok(Arc::new(RemoteConn {
         handle: authed.handle,
         sftp: AsyncMutex::new(sftp),
+        raw_sftp: AsyncMutex::new(raw_sftp),
         term_write: AsyncMutex::new(Some(write_half)),
         term_read: AsyncMutex::new(Some(read_half)),
         initial_output: StdMutex::new(buffered),

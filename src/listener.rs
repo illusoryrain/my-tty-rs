@@ -22,6 +22,7 @@ pub struct LimitedIo {
     header_done: bool,
     header_deadline: Option<Pin<Box<tokio::time::Sleep>>>,
     header_tail: Vec<u8>,
+    write_deadline: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl LimitedListener {
@@ -92,6 +93,7 @@ impl Listener for LimitedListener {
                 header_done: false,
                 header_deadline: Some(Box::pin(tokio::time::sleep(Duration::from_secs(30)))),
                 header_tail: Vec::with_capacity(4),
+                write_deadline: None,
             };
             return (io, addr);
         }
@@ -154,7 +156,20 @@ impl AsyncRead for LimitedIo {
 
 impl AsyncWrite for LimitedIo {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().stream).poll_write(cx, buf)
+        let this = self.get_mut();
+        if this.write_deadline.is_none() {
+            this.write_deadline = Some(Box::pin(tokio::time::sleep(Duration::from_secs(60))));
+        }
+        if let Some(deadline) = this.write_deadline.as_mut() {
+            if deadline.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "response write timeout")));
+            }
+        }
+        let result = Pin::new(&mut this.stream).poll_write(cx, buf);
+        if matches!(result, Poll::Ready(_)) {
+            this.write_deadline = None;
+        }
+        result
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

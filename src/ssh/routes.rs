@@ -284,25 +284,73 @@ async fn handle_list(state: &AppState, auth_session: [u8; 16], target: &str, gz:
         Err(e) => return fs_err(e),
     };
     let abs = absolutize(&rel);
-    let sftp = remote.sftp.lock().await;
-    let rd = match sftp.read_dir(abs.as_str()).await {
-        Ok(r) => r,
-        Err(e) => return sftp_err(e),
-    };
     struct Entry { name: String, kind: &'static str, size: u64 }
-    let mut entries: Vec<Entry> = Vec::new();
+    let mut raw_files: Vec<(String, FileAttributes)> = Vec::new();
     let mut truncated = false;
-    for entry in rd {
-        if entries.len() >= MAX_LIST_ENTRIES {
-            truncated = true;
-            break;
+    {
+        let raw_guard = remote.raw_sftp.lock().await;
+        if let Some(raw) = raw_guard.as_ref() {
+            let handle = match raw.opendir(abs.as_str()).await {
+                Ok(h) => h,
+                Err(e) => return sftp_err(e),
+            };
+            loop {
+                match raw.readdir(handle.handle.clone()).await {
+                    Ok(name) => {
+                        for f in name.files {
+                            if f.filename == "." || f.filename == ".." {
+                                continue;
+                            }
+                            if raw_files.len() >= MAX_LIST_ENTRIES {
+                                truncated = true;
+                                break;
+                            }
+                            raw_files.push((f.filename, f.attrs));
+                        }
+                        if truncated {
+                            break;
+                        }
+                    }
+                    Err(russh_sftp::client::error::Error::Status(st))
+                        if st.status_code == russh_sftp::protocol::StatusCode::Eof =>
+                    {
+                        break;
+                    }
+                    Err(e) => {
+                        let _ = raw.close(handle.handle.clone()).await;
+                        return sftp_err(e);
+                    }
+                }
+            }
+            let _ = raw.close(handle.handle.clone()).await;
+        } else {
+            drop(raw_guard);
+            let sftp = remote.sftp.lock().await;
+            let rd = match sftp.read_dir(abs.as_str()).await {
+                Ok(r) => r,
+                Err(e) => return sftp_err(e),
+            };
+            for entry in rd {
+                if raw_files.len() >= MAX_LIST_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                let name = entry.file_name();
+                if name.is_empty() {
+                    truncated = true;
+                    continue;
+                }
+                raw_files.push((name, entry.metadata()));
+            }
         }
-        let name = entry.file_name();
+    }
+    let sftp = remote.sftp.lock().await;
+    let mut entries: Vec<Entry> = Vec::new();
+    for (name, meta) in raw_files {
         if name.is_empty() {
             truncated = true;
             continue;
         }
-        let meta = entry.metadata();
         let mut kind = crate::fs::kind_from_remote(meta.file_type());
         let mut size = if kind == "file" { meta.len() } else { 0 };
         if kind == "sym_link" {

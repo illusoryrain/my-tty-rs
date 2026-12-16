@@ -51,8 +51,16 @@ fn host_field_matches(field: &str, host_entry: &str) -> bool {
     field.split(',').any(|p| host_pattern_matches(p.trim(), host_entry))
 }
 
+fn host_names(host: &str, port: u16) -> (String, String) {
+    (host_entry_name(host, port), host.to_string())
+}
+
+fn any_host_field_matches(field: &str, names: &(String, String)) -> bool {
+    host_field_matches(field, &names.0) || host_field_matches(field, &names.1)
+}
+
 pub fn check_host_key(host: &str, port: u16, key: &PublicKey, paths: &[PathBuf]) -> HostKeyStatus {
-    let host_entry = host_entry_name(host, port);
+    let names = host_names(host, port);
     let mut known = false;
     let mut revoked = false;
     let mut other = false;
@@ -78,7 +86,7 @@ pub fn check_host_key(host: &str, port: u16, key: &PublicKey, paths: &[PathBuf])
             }
             let hosts = tokens[idx];
             let key_b64 = tokens[idx + 2];
-            if !host_field_matches(hosts, &host_entry) {
+            if !any_host_field_matches(hosts, &names) {
                 continue;
             }
             let Ok(parsed) = parse_public_key_base64(key_b64) else { continue };
@@ -104,7 +112,35 @@ pub fn check_host_key(host: &str, port: u16, key: &PublicKey, paths: &[PathBuf])
     }
 }
 
-pub fn learn_host_key(host: &str, port: u16, key: &PublicKey, path: &Path) -> std::io::Result<()> {
+/// Check whether a CA public key is trusted for this host via @cert-authority.
+pub fn check_authority(host: &str, port: u16, ca_key: &PublicKey, paths: &[PathBuf]) -> bool {
+    let names = host_names(host, port);
+    for path in paths {
+        let Ok(data) = fs::read_to_string(path) else { continue };
+        for raw in data.lines() {
+            let line = raw.trim();
+            if !line.starts_with("@cert-authority ") {
+                continue;
+            }
+            let rest = line["@cert-authority ".len()..].trim_start_matches(|c| c == ' ' || c == '\t');
+            let tokens: Vec<&str> = rest.split_whitespace().collect();
+            if tokens.len() < 3 {
+                continue;
+            }
+            let hosts = tokens[0];
+            if !any_host_field_matches(hosts, &names) {
+                continue;
+            }
+            let Ok(parsed) = parse_public_key_base64(tokens[2]) else { continue };
+            if parsed == *ca_key {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn learn_line(host: &str, port: u16, key: &PublicKey, path: &Path, prefix: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -131,8 +167,16 @@ pub fn learn_host_key(host: &str, port: u16, key: &PublicKey, path: &Path) -> st
     if !ends_newline {
         out.push('\n');
     }
-    out.push_str(&format!("{host_entry} {openssh}\n"));
+    out.push_str(&format!("{prefix}{host_entry} {openssh}\n"));
     file.write_all(out.as_bytes())
+}
+
+pub fn learn_host_key(host: &str, port: u16, key: &PublicKey, path: &Path) -> std::io::Result<()> {
+    learn_line(host, port, key, path, "")
+}
+
+pub fn learn_authority(host: &str, port: u16, ca_key: &PublicKey, path: &Path) -> std::io::Result<()> {
+    learn_line(host, port, ca_key, path, "@cert-authority ")
 }
 
 pub fn resolved_host_key_paths(rc: &crate::ssh::config::Resolved) -> (Vec<PathBuf>, Option<PathBuf>) {
