@@ -94,6 +94,7 @@ impl PromptClient {
 #[derive(Clone)]
 struct HandlerCfg {
     host_lookup: String,
+    cert_host: String,
     host_display: String,
     port: u16,
     known_hosts_paths: Vec<std::path::PathBuf>,
@@ -166,7 +167,7 @@ async fn check_host_certificate(cfg: &HandlerCfg, cert: &Certificate) -> Result<
     }
     let principals = cert.valid_principals();
     if !principals.is_empty() {
-        let host_l = cfg.host_lookup.to_ascii_lowercase();
+        let host_l = cfg.cert_host.to_ascii_lowercase();
         let ok = principals.iter().any(|p| {
             let pl = p.to_ascii_lowercase();
             crate::ssh::config::glob_match(&pl, &host_l)
@@ -269,6 +270,7 @@ fn handler_for(rc: &Resolved, prompt: &PromptClient) -> ClientHandler {
     ClientHandler {
         cfg: HandlerCfg {
             host_lookup: lookup.clone(),
+            cert_host: rc.host_name.clone(),
             host_display: lookup,
             port: rc.port,
             known_hosts_paths: paths,

@@ -121,11 +121,67 @@ pub async fn handler(
     })
 }
 
-async fn wait_text(in_rx: &mut mpsc::Receiver<InMsg>) -> Option<String> {
+#[derive(Clone, Copy)]
+enum PromptKind {
+    HostKey,
+    Password,
+}
+
+#[derive(Default)]
+struct EarlyState {
+    resize: Option<(u16, u16)>,
+    input: Vec<Vec<u8>>,
+    input_bytes: usize,
+}
+
+const MAX_EARLY_INPUT: usize = 256 * 1024;
+
+fn handle_early_control(v: &serde_json::Value, early: &mut EarlyState, out_tx: &mpsc::Sender<OutMsg>) {
+    let t = v.get("t").and_then(|x| x.as_str()).unwrap_or("");
+    match t {
+        "resize" => {
+            let cols = v.get("cols").and_then(|x| x.as_u64()).and_then(|n| u16::try_from(n).ok());
+            let rows = v.get("rows").and_then(|x| x.as_u64()).and_then(|n| u16::try_from(n).ok());
+            if let (Some(cols), Some(rows)) = (cols, rows) {
+                if cols >= 2 && rows >= 1 {
+                    early.resize = Some((cols, rows));
+                }
+            }
+        }
+        "ping" => {
+            let _ = out_tx.try_send(OutMsg::Text("{\"t\":\"pong\"}".to_string()));
+        }
+        _ => {}
+    }
+}
+
+/// 等待与当前 SSH 交互匹配的应答；跳过/缓存浏览器在 ready 之前发来的 resize、ping 和输入。
+async fn wait_prompt_answer(
+    in_rx: &mut mpsc::Receiver<InMsg>,
+    early: &mut EarlyState,
+    kind: PromptKind,
+    out_tx: &mpsc::Sender<OutMsg>,
+) -> Option<Value> {
     loop {
         match in_rx.recv().await? {
-            InMsg::Text(t) => return Some(t),
-            InMsg::Binary(_) => continue,
+            InMsg::Text(t) => {
+                let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+                let ty = v.get("t").and_then(|x| x.as_str()).unwrap_or("");
+                let matched = match kind {
+                    PromptKind::HostKey => ty == "hostkey" && v.get("accept").is_some(),
+                    PromptKind::Password => ty == "password",
+                };
+                if matched {
+                    return Some(v);
+                }
+                handle_early_control(&v, early, out_tx);
+            }
+            InMsg::Binary(data) => {
+                if early.input_bytes + data.len() <= MAX_EARLY_INPUT {
+                    early.input_bytes += data.len();
+                    early.input.push(data);
+                }
+            }
             InMsg::Closed => return None,
         }
     }
@@ -238,28 +294,17 @@ async fn serve_ws(
     let _guard_tx = shutdown_tx.clone();
     let alive = Arc::new(AtomicBool::new(true));
     let mut failed_frame: Option<String> = None;
+    let mut early = EarlyState::default();
 
     let attached: Option<(Arc<crate::terminal::Session>, u64)> = if let Some(alias) = ssh_target.clone() {
         // First frame must carry the password (empty string for key/agent auth).
-        let mut password = String::new();
-        let mut got_password = false;
-        loop {
-            let Some(text) = wait_text(&mut in_rx).await else {
-                reader.abort();
-                drop(out_tx);
-                let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
-                return Err(());
-            };
-            if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                if v.get("t").and_then(|x| x.as_str()) == Some("password") {
-                    password = v.get("password").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                    got_password = true;
-                }
-            }
-            if got_password {
-                break;
-            }
-        }
+        let Some(first) = wait_prompt_answer(&mut in_rx, &mut early, PromptKind::Password, &out_tx).await else {
+            reader.abort();
+            drop(out_tx);
+            let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+            return Err(());
+        };
+        let password = first.get("password").and_then(|x| x.as_str()).unwrap_or("").to_string();
         let (prompt_tx, mut prompt_rx) = mpsc::unbounded_channel::<PromptRequest>();
         let prompt = PromptClient::new(prompt_tx);
         let alias2 = alias.clone();
@@ -271,12 +316,17 @@ async fn serve_ws(
             tokio::select! {
                 req = prompt_rx.recv() => {
                     let Some(req) = req else { continue; };
+                    let payload_json: Value = serde_json::from_str(&req.payload).unwrap_or(Value::Null);
+                    let kind = if payload_json.get("t").and_then(|x| x.as_str()) == Some("hostkey") {
+                        PromptKind::HostKey
+                    } else {
+                        PromptKind::Password
+                    };
                     if out_tx.send(OutMsg::Text(req.payload)).await.is_err() {
                         let _ = req.resp.send(None);
                         continue;
                     }
-                    let answer = wait_text(&mut in_rx).await;
-                    let parsed = answer.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                    let parsed = wait_prompt_answer(&mut in_rx, &mut early, kind, &out_tx).await;
                     let _ = req.resp.send(parsed);
                 }
                 res = &mut est => { break res; }
@@ -325,6 +375,12 @@ async fn serve_ws(
         let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
         return Err(());
     };
+    if let Some((cols, rows)) = early.resize {
+        session.resize(cols, rows).await;
+    }
+    for data in early.input.drain(..) {
+        session.write_input(data).await;
+    }
 
     let mut closed_rx = session.subscribe_closed();
     loop {
