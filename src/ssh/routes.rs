@@ -142,7 +142,6 @@ async fn handle_test(req: Request<Body>) -> Response {
         ProbeResult::RevokedHostKey => json!({"ok": false, "reason": "revoked_host_key", "error": "主机密钥已被 known_hosts 标记为 @revoked，连接被拒绝。"}),
         ProbeResult::AuthPromptRequired => json!({"ok": false, "reason": "auth_prompt_required", "error": "私钥已加密；点击“连接”后会提示输入口令。"}),
         ProbeResult::AuthInteractiveRequired => json!({"ok": false, "reason": "auth_interactive_required", "error": "服务器需要交互式认证（OTP/二次验证）；点击“连接”后按提示输入。"}),
-        ProbeResult::PasswordChangeRequired => json!({"ok": false, "reason": "password_change_required", "error": "密码已过期；点击“连接”后可设置新密码。"}),
         ProbeResult::AuthOkExecFailed => json!({"ok": false, "reason": "auth_ok_exec_failed", "error": "认证成功，但服务器拒绝执行测试命令；点击“连接”继续，终端可能仍可用。"}),
         ProbeResult::ProxyJumpUntested => json!({"ok": false, "reason": "proxy_jump_untested", "error": "该主机配置了 ProxyJump；点击“连接”由实际连接流程测试跳板和认证。"}),
         ProbeResult::AuthFailed { user, host, methods } => {

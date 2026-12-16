@@ -30,7 +30,6 @@ pub enum SshError {
     KexFailed,
     ChannelFailed,
     InvalidProxyJump,
-    Other(String),
     Russh(russh::Error),
 }
 
@@ -51,7 +50,6 @@ impl std::fmt::Display for SshError {
             SshError::KexFailed => write!(f, "key exchange failed"),
             SshError::ChannelFailed => write!(f, "channel failed"),
             SshError::InvalidProxyJump => write!(f, "invalid ProxyJump"),
-            SshError::Other(s) => write!(f, "{s}"),
             SshError::Russh(e) => write!(f, "ssh error: {e}"),
         }
     }
@@ -232,9 +230,9 @@ fn handler_for(rc: &Resolved, prompt: &PromptClient) -> ClientHandler {
     }
 }
 
-pub struct AuthedConn {
-    pub handle: Arc<AsyncMutex<Handle<ClientHandler>>>,
-    pub ancestors: Vec<Arc<AsyncMutex<Handle<ClientHandler>>>>,
+struct AuthedConn {
+    handle: Arc<AsyncMutex<Handle<ClientHandler>>>,
+    ancestors: Vec<Arc<AsyncMutex<Handle<ClientHandler>>>>,
 }
 
 struct JumpTarget {
@@ -645,7 +643,6 @@ pub enum ProbeResult {
     RevokedHostKey,
     AuthPromptRequired,
     AuthInteractiveRequired,
-    PasswordChangeRequired,
     AuthOkExecFailed,
     ProxyJumpUntested,
     AuthFailed { user: String, host: String, methods: String },

@@ -135,7 +135,6 @@ pub enum AttachError {
     RemoteSessionExpired,
     TooManySessions,
     PtyFailed,
-    SessionBusy,
 }
 
 pub struct Manager {

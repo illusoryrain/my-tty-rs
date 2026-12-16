@@ -160,7 +160,7 @@ impl Staged {
             }
         }
         if fd < 0 {
-            return Err(FsError::Io(std::io::Error::new(std::io::ErrorKind::Other, "temp create failed")));
+            return Err(FsError::Io);
         }
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe { libc::fstat(fd, &mut st) } != 0 {

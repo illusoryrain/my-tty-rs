@@ -32,7 +32,6 @@ fn attach_reason(e: AttachError) -> &'static str {
         AttachError::RemoteSessionExpired => "remote_session_expired",
         AttachError::TooManySessions => "too_many_sessions",
         AttachError::PtyFailed => "pty_failed",
-        AttachError::SessionBusy => "session_busy",
     }
 }
 

@@ -8,7 +8,6 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use futures_util::StreamExt;
 use serde_json::json;
 use std::fs as stdfs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::http::{fail_json, json_response, stream_bytes_response, Resp};
@@ -42,7 +41,7 @@ pub enum FsError {
     BadBody,
     ModifiedOnDisk,
     MethodNotAllowed,
-    Io(std::io::Error),
+    Io,
 }
 
 impl FsError {
@@ -66,7 +65,7 @@ impl FsError {
             FsError::FileTooLarge | FsError::BodyTooLarge | FsError::UploadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             FsError::BinaryFile => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             FsError::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            FsError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            FsError::Io => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -92,7 +91,7 @@ impl FsError {
             FsError::BadBody => "bad_body",
             FsError::ModifiedOnDisk => "modified_on_disk",
             FsError::MethodNotAllowed => "method_not_allowed",
-            FsError::Io(_) => "io_error",
+            FsError::Io => "io_error",
         }
     }
 
@@ -112,7 +111,7 @@ pub fn map_io(e: std::io::Error) -> FsError {
         Some(libc::EACCES) | Some(libc::EPERM) => FsError::AccessDenied,
         Some(libc::ENAMETOOLONG) => FsError::NameTooLong,
         Some(libc::ELOOP) | Some(libc::EINVAL) => FsError::InvalidPath,
-        _ => FsError::Io(e),
+        _ => { let _ = e; FsError::Io }
     }
 }
 

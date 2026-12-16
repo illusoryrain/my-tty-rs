@@ -214,14 +214,12 @@ impl Config {
     pub fn parse() -> Result<Config, ConfigError> {
         let args: Vec<String> = env::args().collect();
         let mut cfg = Config::default();
-        let mut shell_set = false;
 
         let explicit_path = scan_option(&args, "--config").or_else(|| env::var("MYTTY_CONFIG").ok());
-        if let Some(p) = explicit_path {
-            shell_set = load_config_file(&p, true, &mut cfg)?;
-        } else {
-            shell_set = load_config_file(DEFAULT_CONFIG_PATH, false, &mut cfg)?;
-        }
+        let mut shell_set = match explicit_path {
+            Some(ref p) => load_config_file(p, true, &mut cfg)?,
+            None => load_config_file(DEFAULT_CONFIG_PATH, false, &mut cfg)?,
+        };
 
         if let Ok(v) = env::var("MYTTY_HOST") {
             cfg.host = v;

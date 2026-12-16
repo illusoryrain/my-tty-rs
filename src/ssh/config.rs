@@ -17,7 +17,6 @@ pub enum Strict {
 
 #[derive(Debug, Clone)]
 pub struct Resolved {
-    pub alias: String,
     pub host_name: String,
     pub user: String,
     pub port: u16,
@@ -746,7 +745,6 @@ pub fn resolve(alias: &str) -> Result<Resolved, ConfigError> {
         .or_else(|| pty::resolve_account().map(|a| a.user))
         .unwrap_or_else(|| "root".to_string());
     let out = Resolved {
-        alias: alias.to_string(),
         host_name: alias.to_string(),
         user: default_user,
         port: 22,
