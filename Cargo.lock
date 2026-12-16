@@ -1162,7 +1162,7 @@ dependencies = [
 
 [[package]]
 name = "my-tty"
-version = "0.1.6"
+version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
