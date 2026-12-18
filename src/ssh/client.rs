@@ -505,47 +505,80 @@ async fn try_publickey(
     }
 
     // ssh-agent
+    #[cfg(unix)]
     if std::env::var_os("SSH_AUTH_SOCK").is_some() {
         if let Ok(mut agent) = AgentClient::<tokio::net::UnixStream>::connect_env().await {
             if let Ok(identities) = agent.request_identities().await {
-                for id in identities {
-                    match id {
-                        AgentIdentity::PublicKey { key, .. } => {
-                            let hash = if key.algorithm().is_rsa() {
-                                handle.best_supported_rsa_hash().await?.flatten()
-                            } else {
-                                None
-                            };
-                            let res = handle
-                                .authenticate_publickey_with(user, key.clone(), hash, &mut agent)
-                                .await;
-                            if let Ok(r) = res {
-                                match auth_result_to_method(r) {
-                                    MethodResult::Success => return Ok(MethodResult::Success),
-                                    m @ MethodResult::Failure { partial: true, .. } => return Ok(m),
-                                    m => last_failure = Some(m),
-                                }
-                            }
-                        }
-                        AgentIdentity::Certificate { certificate, .. } => {
-                            let hash = None;
-                            let res = handle
-                                .authenticate_certificate_with(user, certificate.clone(), hash, &mut agent)
-                                .await;
-                            if let Ok(r) = res {
-                                match auth_result_to_method(r) {
-                                    MethodResult::Success => return Ok(MethodResult::Success),
-                                    m @ MethodResult::Failure { partial: true, .. } => return Ok(m),
-                                    m => last_failure = Some(m),
-                                }
-                            }
-                        }
+                let outcome = agent_auth_loop(handle, user, &mut agent, identities).await?;
+                if let Some(m) = outcome {
+                    match m {
+                        MethodResult::Success => return Ok(MethodResult::Success),
+                        m @ MethodResult::Failure { partial: true, .. } => return Ok(m),
+                        m => last_failure = Some(m),
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(mut agent) = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
+            if let Ok(identities) = agent.request_identities().await {
+                let outcome = agent_auth_loop(handle, user, &mut agent, identities).await?;
+                if let Some(m) = outcome {
+                    match m {
+                        MethodResult::Success => return Ok(MethodResult::Success),
+                        m @ MethodResult::Failure { partial: true, .. } => return Ok(m),
+                        m => last_failure = Some(m),
                     }
                 }
             }
         }
     }
     Ok(last_failure.unwrap_or(MethodResult::NotTried))
+}
+
+async fn agent_auth_loop<S>(
+    handle: &mut Handle<ClientHandler>,
+    user: &str,
+    agent: &mut AgentClient<S>,
+    identities: Vec<AgentIdentity>,
+) -> Result<Option<MethodResult>, SshError>
+where
+    S: russh::keys::agent::client::AgentStream + Send + Unpin,
+{
+    let mut last: Option<MethodResult> = None;
+    for id in identities {
+        match id {
+            AgentIdentity::PublicKey { key, .. } => {
+                let hash = if key.algorithm().is_rsa() {
+                    handle.best_supported_rsa_hash().await?.flatten()
+                } else {
+                    None
+                };
+                if let Ok(r) = handle.authenticate_publickey_with(user, key.clone(), hash, agent).await {
+                    match auth_result_to_method(r) {
+                        MethodResult::Success => return Ok(Some(MethodResult::Success)),
+                        m @ MethodResult::Failure { partial: true, .. } => return Ok(Some(m)),
+                        m => last = Some(m),
+                    }
+                }
+            }
+            AgentIdentity::Certificate { certificate, .. } => {
+                if let Ok(r) = handle
+                    .authenticate_certificate_with(user, certificate.clone(), None, agent)
+                    .await
+                {
+                    match auth_result_to_method(r) {
+                        MethodResult::Success => return Ok(Some(MethodResult::Success)),
+                        m @ MethodResult::Failure { partial: true, .. } => return Ok(Some(m)),
+                        m => last = Some(m),
+                    }
+                }
+            }
+        }
+    }
+    Ok(last)
 }
 
 async fn try_method(

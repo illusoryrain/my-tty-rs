@@ -2,11 +2,16 @@
 
 Single-binary web terminal rewritten from Zig to Rust. The server uses **Tokio + Axum + Hyper** for HTTP/WebSocket, drives Linux PTYs directly, and includes a pure-Rust SSH/SFTP client (no system `ssh`, no OpenSSL/libssh2). Frontend assets are reused unchanged from the original project and embedded at compile time (no Node/npm at runtime).
 
+## Platform support
+
+- **Linux**: full support (PTY, automatic cwd tracking, `/proc` process cleanup, xattr/permission preservation, systemd unit).
+- **Windows**: terminal via ConPTY, HTTP/WebSocket, local file API, SSH/SFTP and OpenSSH named-pipe agent. Default shell is `%ComSpec%` (`cmd.exe`); pass `--shell` to use PowerShell/pwsh. The local file panel maps `/` to the current drive root and only accepts `/` as separator. Automatic terminal-cwd tracking is unavailable on Windows (no `/proc`); remote SSH cwd tracking still works.
+
 ## Stack & layout
 
 - **HTTP/WebSocket**: Axum 0.8, Tokio, Tungstenite; unified CSP and security headers on every response.
 - **SSH/SFTP**: russh 0.66 with the `ring` backend (curve25519-sha256, chacha20-poly1305, ed25519/ecdsa/rsa-sha2-256) and russh-sftp 4; in-process `known_hosts` (`|1|` hashed hosts, `@revoked`), `~/.ssh/config`, ProxyJump, key/passphrase/agent auth.
-- **PTY**: portable-pty; login shell environment built from `/etc/passwd` and `/etc/environment`.
+- **PTY**: portable-pty (Unix PTY / Windows ConPTY); Unix builds the login-shell environment from `/etc/passwd` and `/etc/environment`, Windows inherits the system environment and sets `HOME`/`USERPROFILE`/`TERM`.
 - **File API**: atomic 0600 temp write, permission/owner/xattr preservation, hardlink/FIFO/device overwrite guards, gzip, streaming tar, UTF-8 validation.
 - **Dependency hygiene**: pinned `Cargo.lock`, widely used actively maintained crates; OSV batch check of the current dependency graph (271 packages) reports 0 known vulnerabilities.
 

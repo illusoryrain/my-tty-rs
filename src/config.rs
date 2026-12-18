@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::env;
 use std::fs;
 use std::net::Ipv4Addr;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -22,12 +23,34 @@ pub struct Config {
     pub pty_idle_minutes: u32,
 }
 
+fn default_shell() -> String {
+    #[cfg(windows)]
+    {
+        if let Ok(comspec) = std::env::var("ComSpec") {
+            if !comspec.is_empty() {
+                return comspec;
+            }
+        }
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        return format!("{root}\\System32\\cmd.exe");
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(shell) = std::env::var("SHELL") {
+            if !shell.is_empty() {
+                return shell;
+            }
+        }
+        "/bin/bash".to_string()
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             host: "127.0.0.1".into(),
             port: 7387,
-            shell: "/bin/bash".into(),
+            shell: default_shell(),
             password: None,
             session_ttl_days: 7,
             session_idle_hours: 24,
@@ -81,7 +104,7 @@ pub const USAGE: &str = concat!(
 "  --config <path>      配置文件（默认 ./my-tty.json，存在才加载）\n",
 "  --host <ipv4>        监听地址（默认 127.0.0.1）\n",
 "  --port <1-65535>     监听端口（默认 7387）\n",
-"  --shell <path>       登录 shell（默认 $SHELL 或 /bin/bash）\n",
+"  --shell <path>       登录 shell（默认 $SHELL 或平台默认 shell）\n",
 "  --password <secret>  登录密码；不填则每次启动随机生成\n",
 "  --version            显示版本\n",
 "  --session-ttl-days <n>  登录有效期，默认 7 天\n",
@@ -305,7 +328,9 @@ impl Config {
 
         if !shell_set {
             if let Ok(v) = env::var("SHELL") {
-                cfg.shell = v;
+                if !v.is_empty() {
+                    cfg.shell = v;
+                }
             }
         }
         cfg.validate()?;
@@ -331,7 +356,12 @@ impl Config {
             return Err(ConfigError::InvalidShell);
         }
         match fs::metadata(&self.shell) {
-            Ok(m) if m.is_file() && (m.permissions().mode() & 0o111) != 0 => {}
+            Ok(m) if m.is_file() => {
+                #[cfg(unix)]
+                if (m.permissions().mode() & 0o111) == 0 {
+                    return Err(ConfigError::ShellNotFound);
+                }
+            }
             _ => return Err(ConfigError::ShellNotFound),
         }
         if self.session_ttl_days == 0 || self.session_ttl_days > 365 || self.session_idle_hours > 8760 {

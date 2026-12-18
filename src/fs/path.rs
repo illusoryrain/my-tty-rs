@@ -10,6 +10,10 @@ pub fn normalize(raw: &[u8]) -> Result<String, FsError> {
     if raw.contains(&0) {
         return Err(FsError::InvalidPath);
     }
+    #[cfg(windows)]
+    if raw.contains(&b'\\') || raw.contains(&b':') {
+        return Err(FsError::InvalidPath);
+    }
     let mut parts: Vec<&[u8]> = Vec::new();
     for part in raw.split(|b| *b == b'/') {
         if part.is_empty() || part == b"." {
@@ -50,13 +54,17 @@ pub fn basename(path: &str) -> String {
 }
 
 fn map_canonical_err(e: std::io::Error) -> FsError {
-    match e.raw_os_error() {
-        Some(libc::ENOENT) => FsError::NotFound,
-        Some(libc::EACCES) | Some(libc::EPERM) => FsError::AccessDenied,
-        Some(libc::ENAMETOOLONG) => FsError::NameTooLong,
-        Some(libc::ENOTDIR) | Some(libc::ELOOP) | Some(libc::EINVAL) => FsError::InvalidPath,
-        _ => map_io(e),
+    #[cfg(unix)]
+    if let Some(code) = e.raw_os_error() {
+        return match code {
+            libc::ENOENT => FsError::NotFound,
+            libc::EACCES | libc::EPERM => FsError::AccessDenied,
+            libc::ENAMETOOLONG => FsError::NameTooLong,
+            libc::ENOTDIR | libc::ELOOP | libc::EINVAL => FsError::InvalidPath,
+            _ => map_io(e),
+        };
     }
+    map_io(e)
 }
 
 /// Resolve an existing path; symlinks are followed (realpath).

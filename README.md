@@ -2,11 +2,16 @@
 
 单二进制 Web 终端：**Rust + Tokio + Axum + Hyper** 提供 HTTP/WebSocket，服务端直接驱动 Linux PTY 与内置纯 Rust SSH 客户端；前端沿用原项目的原生 ES module 与 xterm.js DOM 渲染器，资源在编译期内嵌，运行时不依赖 Node/npm、不依赖系统 `ssh`、不依赖 OpenSSL/libssh2。
 
+## 平台支持
+
+- **Linux**：完整支持（PTY、cwd 自动跟随、/proc 进程清理、xattr/权限保持、systemd 单元）。
+- **Windows**：支持通过 ConPTY 运行终端、HTTP/WebSocket、本地文件 API、SSH/SFTP、SSH named-pipe agent。默认 shell 为 `%ComSpec%`（通常是 `cmd.exe`），可用 `--shell "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"` 或 `pwsh.exe` 路径指定；本地文件面板以当前盘符根目录为 `/`，路径分隔符只接受 `/`。由于 Windows 没有 `/proc`，终端 `cd` 自动同步文件树（cwd 跟随）在 Windows 上不启用；SSH 远程会话的 cwd 同步不受影响。
+
 ## 技术栈与项目结构
 
 - **HTTP/WebSocket**：`axum 0.8` / `tokio` / `tungstenite`；HTTP 响应统一带 CSP、`X-Content-Type-Options` 等安全头。
 - **SSH / SFTP**：`russh 0.66`（`ring` 密码后端，curve25519-sha256、chacha20-poly1305、ed25519/ecdsa/rsa-sha2-256）与 `russh-sftp 4`。内置 `known_hosts`（含 `|1|` 哈希主机名、`@revoked`）、`~/.ssh/config` 与 ProxyJump。
-- **PTY**：`portable-pty`，登录 shell 环境按 `/etc/passwd` 与 `/etc/environment` 构造。
+- **PTY**：`portable-pty`（Unix PTY / Windows ConPTY）；Unix 登录 shell 环境按 `/etc/passwd` 与 `/etc/environment` 构造，Windows 继承系统环境并设置 `HOME`/`USERPROFILE`/`TERM`。
 - **文件 API**：原子临时文件写入（0600）、保留 mode/owner/xattr、拒绝硬链接/FIFO/设备节点覆盖；gzip 压缩、tar 流式归档、UTF-8 校验。
 - **依赖安全**：仅使用活跃维护的 crates；`Cargo.lock` 固定版本，OSV 批量查询当前 271 个依赖无已知漏洞（0 vulnerable）。
 

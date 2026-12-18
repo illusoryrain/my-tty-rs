@@ -2,6 +2,7 @@
 use crate::pty;
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -227,7 +228,7 @@ pub fn append_host(spec: &AddParams) -> Result<(), AddError> {
         return Err(AddError::HostExists);
     }
     let Some(dir) = path.parent() else { return Err(AddError::ConfigWriteFailed) };
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|_| AddError::ConfigWriteFailed)?;
+    ensure_private_dir(dir).map_err(|_| AddError::ConfigWriteFailed)?;
     let prefix = if !data.is_empty() && !data.ends_with('\n') { "\n" } else { "" };
     let block = if !spec.user.is_empty() {
         format!(
@@ -240,12 +241,7 @@ pub fn append_host(spec: &AddParams) -> Result<(), AddError> {
             spec.host, spec.host, spec.port
         )
     };
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|_| AddError::ConfigWriteFailed)?;
+    let mut f = open_append_private(&path).map_err(|_| AddError::ConfigWriteFailed)?;
     f.write_all(block.as_bytes()).map_err(|_| AddError::ConfigWriteFailed)?;
     Ok(())
 }
@@ -283,22 +279,46 @@ fn find_host_block(data: &str, alias: &str) -> Option<(usize, usize)> {
     start.map(|s| (s, bytes.len()))
 }
 
+fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
+}
+
+fn open_append_private(path: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    opts.open(path)
+}
+
 fn replace_config_data(data: &str) -> Result<(), AddError> {
     let path = config_path();
-    let meta = fs::metadata(&path).map_err(|_| AddError::ConfigWriteFailed)?;
-    let mode = meta.permissions().mode() & 0o7777;
+    #[cfg(unix)]
+    let mode = {
+        let meta = fs::metadata(&path).map_err(|_| AddError::ConfigWriteFailed)?;
+        meta.permissions().mode() & 0o7777
+    };
     let parent = path.parent().ok_or(AddError::ConfigWriteFailed)?;
     let rand: [u8; 8] = crate::util::random_bytes();
     let tmp = parent.join(format!(".my-tty-config-{}.tmp", crate::util::hex_lower(&rand)));
     {
-        let mut f = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|_| AddError::ConfigWriteFailed)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut f = opts.open(&tmp).map_err(|_| AddError::ConfigWriteFailed)?;
         f.write_all(data.as_bytes()).map_err(|_| AddError::ConfigWriteFailed)?;
-        let _ = f.set_permissions(fs::Permissions::from_mode(mode));
+        #[cfg(unix)]
+        {
+            let _ = f.set_permissions(fs::Permissions::from_mode(mode));
+        }
     }
     match fs::rename(&tmp, &path) {
         Ok(()) => Ok(()),

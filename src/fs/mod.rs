@@ -31,6 +31,7 @@ pub enum FsError {
     NotEmpty,
     CrossDevice,
     NotDir,
+    #[cfg_attr(windows, allow(dead_code))]
     IsDir,
     MetadataUnsafe,
     FileTooLarge,
@@ -102,18 +103,44 @@ impl FsError {
 }
 
 pub fn map_io(e: std::io::Error) -> FsError {
-    match e.raw_os_error() {
-        Some(libc::ENOENT) => FsError::NotFound,
-        Some(libc::EEXIST) => FsError::AlreadyExists,
-        Some(libc::ENOTEMPTY) => FsError::NotEmpty,
-        Some(libc::EXDEV) => FsError::CrossDevice,
-        Some(libc::ENOTDIR) => FsError::NotDir,
-        Some(libc::EISDIR) => FsError::IsDir,
-        Some(libc::EACCES) | Some(libc::EPERM) => FsError::AccessDenied,
-        Some(libc::ENAMETOOLONG) => FsError::NameTooLong,
-        Some(libc::ELOOP) | Some(libc::EINVAL) => FsError::InvalidPath,
-        _ => { let _ = e; FsError::Io }
+    #[cfg(unix)]
+    {
+        return match e.raw_os_error() {
+            Some(libc::ENOENT) => FsError::NotFound,
+            Some(libc::EEXIST) => FsError::AlreadyExists,
+            Some(libc::ENOTEMPTY) => FsError::NotEmpty,
+            Some(libc::EXDEV) => FsError::CrossDevice,
+            Some(libc::ENOTDIR) => FsError::NotDir,
+            Some(libc::EISDIR) => FsError::IsDir,
+            Some(libc::EACCES) | Some(libc::EPERM) => FsError::AccessDenied,
+            Some(libc::ENAMETOOLONG) => FsError::NameTooLong,
+            Some(libc::ELOOP) | Some(libc::EINVAL) => FsError::InvalidPath,
+            _ => FsError::Io,
+        };
     }
+    #[cfg(windows)]
+    {
+        if let Some(code) = e.raw_os_error() {
+            match code {
+                2 | 3 => return FsError::NotFound,          // FILE_NOT_FOUND / PATH_NOT_FOUND
+                5 => return FsError::AccessDenied,           // ACCESS_DENIED
+                80 | 183 => return FsError::AlreadyExists,   // FILE_EXISTS / ALREADY_EXISTS
+                145 => return FsError::NotEmpty,             // DIR_NOT_EMPTY
+                17 => return FsError::CrossDevice,           // NOT_SAME_DEVICE
+                267 => return FsError::NotDir,               // DIR_NAME_INVALID/not a directory
+                206 => return FsError::NameTooLong,          // FILENAME_EXCED_RANGE
+                _ => {}
+            }
+        }
+        return match e.kind() {
+            std::io::ErrorKind::NotFound => FsError::NotFound,
+            std::io::ErrorKind::AlreadyExists => FsError::AlreadyExists,
+            std::io::ErrorKind::PermissionDenied => FsError::AccessDenied,
+            _ => FsError::Io,
+        };
+    }
+    #[allow(unreachable_code)]
+    FsError::Io
 }
 
 impl From<std::io::Error> for FsError {
@@ -229,10 +256,7 @@ pub async fn handle(req: Request<Body>) -> Resp {
 async fn list(target: &str, gz: bool, headers: &HeaderMap) -> Result<Resp, FsError> {
     let rel = qpath(target, "path")?;
     let abs = resolve_existing(&rel)?;
-    let rd = stdfs::read_dir(&abs).map_err(|e| match e.raw_os_error() {
-        Some(libc::ENOTDIR) => FsError::NotDir,
-        _ => map_io(e),
-    })?;
+    let rd = stdfs::read_dir(&abs).map_err(map_io)?;
     struct Entry { name: String, kind: &'static str, size: u64 }
     let mut entries: Vec<Entry> = Vec::new();
     let mut truncated = false;
@@ -423,10 +447,7 @@ fn make_dir(target: &str, gz: bool) -> Result<Resp, FsError> {
         return Err(FsError::InvalidPath);
     }
     let abs = join_abs("/", &rel);
-    stdfs::create_dir_all(&abs).map_err(|e| match e.raw_os_error() {
-        Some(libc::EEXIST) => FsError::AlreadyExists,
-        _ => map_io(e),
-    })?;
+    stdfs::create_dir_all(&abs).map_err(map_io)?;
     eprintln!("新建目录 /{}", crate::util::log_sanitize(&rel));
     Ok(json_response(StatusCode::OK, &json!({"ok": true}), gz))
 }
@@ -448,13 +469,7 @@ fn rename_path(target: &str, gz: bool) -> Result<Resp, FsError> {
             return Err(FsError::AlreadyExists);
         }
     }
-    stdfs::rename(&from_abs, &to_abs).map_err(|e| match e.raw_os_error() {
-        Some(libc::EEXIST) => FsError::AlreadyExists,
-        Some(libc::ENOTEMPTY) => FsError::NotEmpty,
-        Some(libc::EISDIR) => FsError::IsDir,
-        Some(libc::ENOTDIR) => FsError::NotDir,
-        _ => map_io(e),
-    })?;
+    stdfs::rename(&from_abs, &to_abs).map_err(map_io)?;
     eprintln!("重命名 /{} -> /{}", crate::util::log_sanitize(&from_rel), crate::util::log_sanitize(&to_rel));
     Ok(json_response(StatusCode::OK, &json!({"ok": true}), gz))
 }

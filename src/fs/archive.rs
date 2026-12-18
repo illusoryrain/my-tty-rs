@@ -64,8 +64,15 @@ fn append_file_entry<W: Write>(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mode = {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode()
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode()
+        }
+        #[cfg(not(unix))]
+        {
+            0o644
+        }
     };
     let mut header = tar::Header::new_gnu();
     header.set_entry_type(tar::EntryType::Regular);
@@ -113,8 +120,15 @@ fn walk_tar<W: Write>(
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let mode = {
-                use std::os::unix::fs::PermissionsExt;
-                meta.permissions().mode()
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.permissions().mode()
+                }
+                #[cfg(not(unix))]
+                {
+                    0o755
+                }
             };
             append_dir_entry(builder, &tar_path, mode, mtime)?;
             walk_tar(builder, state, &path, &tar_path, depth + 1)?;

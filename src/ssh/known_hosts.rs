@@ -6,6 +6,7 @@ use russh::keys::{parse_public_key_base64, PublicKey};
 use sha1::Sha1;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -154,12 +155,11 @@ fn learn_line(host: &str, port: u16, key: &PublicKey, path: &Path, prefix: &str)
     let openssh = key
         .to_openssh()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{e}")))?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true).append(true).create(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(path)?;
     let mut ends_newline = false;
     let len = file.metadata()?.len();
     if len > 0 {

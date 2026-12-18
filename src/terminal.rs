@@ -741,12 +741,19 @@ pub async fn refresh_cwd(session: &Arc<Session>, force: bool) {
 async fn kill_local(session: &Session) {
     if let Some(local) = &session.local {
         if let Some(pid) = local.pid {
-            pty::kill_session_children(pid);
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGHUP);
-                libc::kill(pid as i32, libc::SIGHUP);
-                libc::kill(-(pid as i32), libc::SIGTERM);
-                libc::kill(pid as i32, libc::SIGTERM);
+            #[cfg(unix)]
+            {
+                pty::kill_session_children(pid);
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGHUP);
+                    libc::kill(pid as i32, libc::SIGHUP);
+                    libc::kill(-(pid as i32), libc::SIGTERM);
+                    libc::kill(pid as i32, libc::SIGTERM);
+                }
+            }
+            #[cfg(windows)]
+            {
+                pty::kill_process_tree(pid);
             }
         }
         let child = local.child.lock().unwrap().take();
